@@ -73,6 +73,8 @@ export interface SdkSessionLifecycleOptions {
 	 */
 	onSessionStopped?: (sessionId: string) => void
 	onDidBecomeIdle?: () => void
+	/** Cline Cubed: the current mode's model settings, as a key, recorded on each session it starts. */
+	readModelSettings?: () => string | undefined
 }
 
 /**
@@ -187,10 +189,14 @@ export class SdkSessionLifecycle {
 	 * 2026-08-31: no session action without a session id). The session is removed from the
 	 * live map; the focused ref clears only when it pointed at this session. Other live
 	 * sessions keep streaming.
+	 *
+	 * `continues`: the chat restarts under the same id straight after (a model, mode, MCP or
+	 * terminal-mode change), so `onSessionEnded` is skipped and the chat keeps its task proxy,
+	 * turn tracker and translator.
 	 */
 	async endSession(
 		reason: string,
-		options: { sessionId: string; awaitStop?: boolean; timeoutMs?: number },
+		options: { sessionId: string; awaitStop?: boolean; timeoutMs?: number; continues?: boolean },
 	): Promise<ActiveSession | undefined> {
 		const session = this.sessions.get(options.sessionId)
 		if (!session) {
@@ -200,7 +206,9 @@ export class SdkSessionLifecycle {
 			this.activeSession = undefined
 		}
 		this.sessions.delete(session.sessionId)
-		this.options.onSessionEnded?.(session.sessionId)
+		if (!options.continues) {
+			this.options.onSessionEnded?.(session.sessionId)
+		}
 
 		this.safeUnsubscribe(session, reason)
 		const stopPromise = this.trackSessionStop(session.sdkHost, session.sessionId, reason)
@@ -270,12 +278,15 @@ export class SdkSessionLifecycle {
 		// limit trips, which puts one chat's error in another chat's transcript.
 		const config = requestedSessionId ? bindMistakeLimitToSession(startInput.config, requestedSessionId) : startInput.config
 
+		// Read beside the start, from the same stored settings the session's config was built from.
+		const builtModelSettings = this.options.readModelSettings?.()
 		const startResult = await sdkHost.start({
 			...startInput,
 			config,
 			...(toolPolicies ? { toolPolicies } : {}),
 		})
 		this.activeSession = {
+			builtModelSettings,
 			sessionId: startResult.sessionId,
 			startConfig: startInput.config
 				? {
@@ -316,7 +327,7 @@ export class SdkSessionLifecycle {
 
 		// No need to await the stop here: callers reuse oldSessionId in the
 		// startInput, and startNewSession waits on the pending stop for it.
-		await this.endSession(options.disposeReason, { sessionId: oldSessionId })
+		await this.endSession(options.disposeReason, { sessionId: oldSessionId, continues: true })
 
 		const { startResult, sdkHost } = await this.startNewSession({
 			...options.startInput,

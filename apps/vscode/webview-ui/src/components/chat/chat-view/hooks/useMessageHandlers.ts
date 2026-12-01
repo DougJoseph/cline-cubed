@@ -5,6 +5,7 @@ import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useRef } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { RemoteControlServiceClient, SlashServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { OPEN_REMOTE_CONTROL_SETTINGS } from "../../remoteControlEvents"
 import type { ButtonActionType } from "../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../types/chatTypes"
 
@@ -60,16 +61,24 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 				messageToSend = `${prefix} ${formattedQuote} ${suffix} ${messageToSend}`
 			}
 
-			// `/remote-control` flips the machine's remote-control mode. It must never reach the model as
-			// text: an unrecognized slash command arrives verbatim and the model improvises a reply in place
-			// of anything happening. The composer's remote-control icon is the feedback — it carries the
-			// confirmed state, including a named failure.
+			// `/remote-control` shares this chat with paired devices, or stops sharing it, as in Claude;
+			// sharing turns Remote Control on when it is off. It must never reach the model as text: an
+			// unrecognized slash command arrives verbatim and the model improvises a reply in place of
+			// anything happening. The extension leaves a quiet line in the chat saying what changed. With
+			// no relay set up, or no chat yet, the Remote Control popover opens at Relay settings instead.
 			if (messageToSend === "/remote-control") {
 				setInputValue("")
 				setActiveQuote(null)
-				await RemoteControlServiceClient.toggleRemoteControl(EmptyRequest.create({})).catch((err) =>
-					console.error("Failed to toggle remote control:", err),
+				const chatId = getSurfaceBoundTaskId() ?? activeTaskId ?? ""
+				const result = await RemoteControlServiceClient.toggleChatSharing(StringRequest.create({ value: chatId })).catch(
+					(err) => {
+						console.error("Failed to share this chat:", err)
+						return undefined
+					},
 				)
+				if (result?.needsSetup) {
+					window.dispatchEvent(new CustomEvent(OPEN_REMOTE_CONTROL_SETTINGS))
+				}
 				return
 			}
 

@@ -287,6 +287,11 @@ export class SdkTaskStartCoordinator {
 			await this.options.postStateToWebview()
 
 			Logger.log(`[SdkController] Task resumed: ${taskId} → ${startResult.sessionId}`)
+			// Cline Cubed: the process the resumed chat now lives in, which its stored record is given
+			// at its first status write (plan 11.26, 11.27 item 5).
+			Logger.debug(
+				`[session] ${startResult.sessionId} resumed in process ${process.pid}; its stored record is given this process`,
+			)
 		} catch (error) {
 			this.handleReinitError(taskId, error)
 		}

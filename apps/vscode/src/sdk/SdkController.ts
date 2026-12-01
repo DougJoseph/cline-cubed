@@ -66,7 +66,13 @@ import { buildStartSessionInput, createHistoryItemFromSession } from "./cline-se
 import { describesInReplyNow } from "./image-descriptions-extension"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
 import { createProviderCatalog } from "./model-catalog/catalog"
-import type { Disposable, ProviderCatalog, ProviderConfigChange, ProviderConfigStore } from "./model-catalog/contracts"
+import type {
+	Disposable,
+	ModelSelectionOverrides,
+	ProviderCatalog,
+	ProviderConfigChange,
+	ProviderConfigStore,
+} from "./model-catalog/contracts"
 import { parseProviderId } from "./model-catalog/provider-id"
 import { createProviderConfigStore } from "./model-catalog/store"
 import { MissingModelError } from "./model-catalog/stored-mode-model"
@@ -126,6 +132,17 @@ import { resolveWorkspaceManagerPaths, resolveWorkspaceRootPath } from "./worksp
  */
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
+}
+
+/**
+ * Cline Cubed: the model settings stored with a selection, as a key that is the same for the same
+ * settings whatever order their fields were written in. No settings and empty settings give one key.
+ */
+export function modelSettingsKey(overrides: ModelSelectionOverrides | undefined): string {
+	const entries = Object.entries(overrides ?? {})
+		.filter(([, value]) => value !== undefined)
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+	return JSON.stringify(entries)
 }
 
 function metadataNumber(metadata: SessionHistoryRecord["metadata"] | undefined, key: string): number | undefined {
@@ -367,6 +384,23 @@ export class Controller {
 		void this.getWorkspaceRoot()
 		// Authoritative UI-mode tracker, sharing the one id/seq/epoch authority.
 		this.turnStateTracker = new TurnStateTracker(this.messageTranslatorState.getMinter())
+		// Cline Cubed: the SDK's dead-process cleanup calls this when it marks a session failed
+		// (LOCAL PATCH 2026-11-30 in persistence-service.ts), for the debug log (plan 11.27, item 4).
+		;(
+			globalThis as {
+				__clineCubedSessionMarkedFailed?: (info: {
+					sessionId: string
+					pid: number
+					previousStatus: string
+					at: string
+				}) => void
+			}
+		).__clineCubedSessionMarkedFailed = (info) => {
+			const alive = info.pid === process.pid ? " (this process, which is running)" : ""
+			Logger.debug(
+				`[cleanup] ${info.sessionId} marked failed at ${info.at}: it was ${info.previousStatus}, and its recorded process ${info.pid}${alive} was not found running`,
+			)
+		}
 		this.messages = new SdkMessageCoordinator({
 			// Messages belong to the session that produced them. STRICT: a named session with no
 			// resident proxy gets NO task (appendMessages is null-safe and drops the write) —
@@ -431,6 +465,7 @@ export class Controller {
 				})
 			},
 			onDidBecomeIdle: () => this.handleSessionBecameIdle(),
+			readModelSettings: () => this.readFocusedModelSettings(),
 			// Drop per-session bookkeeping when a session ends.
 			// Refresh every surface once a session's stop has LANDED — the post that carries the
 			// final row, where a post fired beside the write would race it.
@@ -765,9 +800,9 @@ export class Controller {
 		// Initialize gRPC bridge
 		this.grpcBridge = new WebviewGrpcBridge(this.messageTranslatorState)
 
-		// Wire the bridge to the controller's getStateToPostToWebview()
-		// so state updates include messages, currentTaskItem, and task history
-		this.grpcBridge.setGetStateFn((sessionId?: string) => this.getStateToPostToWebview(sessionId))
+		// Wire the bridge to the controller's coalescing postStateToWebview() so state updates
+		// include messages, currentTaskItem, and task history, and share the 50 ms debouncer
+		this.grpcBridge.setPostStateFn((sessionId?: string) => this.postStateToWebview(sessionId))
 
 		// Register the bridge as a session event listener
 		this.onSessionEvent(this.grpcBridge.createListener())
@@ -812,9 +847,37 @@ export class Controller {
 		this.scheduleProviderConfigStatePost()
 
 		if (event.kind === "selection" && this.isSelectionForActiveModeProvider(event)) {
+			// Cline Cubed: a swap in place changes only the model id. When the temperature, max output,
+			// context window or another setting stored with the selection differs from what the focused
+			// chat was built with, its session is rebuilt, keeping the conversation, once it is idle.
+			const focused = this.sessions?.getActiveSession()
+			if (
+				focused?.builtModelSettings !== undefined &&
+				modelSettingsKey(event.selection.overrides) !== focused.builtModelSettings
+			) {
+				Logger.log("[SdkController] Model settings changed for the focused chat; rebuilding its session")
+				this.rebuildActiveSessionFromSettings()
+				return
+			}
 			this.sessions
 				?.updateActiveSessionModel(event.selection.modelId)
 				.catch((error) => Logger.error("[SdkController] Failed to update active session model:", error))
+		}
+	}
+
+	/** Cline Cubed: the current mode's stored model settings, as `modelSettingsKey` gives them. */
+	private readFocusedModelSettings(): string | undefined {
+		try {
+			const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+			const apiConfig = this.stateManager.getApiConfiguration()
+			const provider = mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
+			if (!provider) {
+				return undefined
+			}
+			return modelSettingsKey(this.providerConfigStore.readSelection(parseProviderId(provider), mode)?.overrides)
+		} catch (error) {
+			Logger.warn("[SdkController] Could not read the model settings a session starts with:", error)
+			return undefined
 		}
 	}
 
@@ -1683,6 +1746,10 @@ export class Controller {
 		if (!task && !item) {
 			return undefined
 		}
+		// The name as stored: for a chat open in VS Code, `findHistoryItem` answers from the live
+		// session's in-memory copy, which never learns of a rename, so a renamed chat would reach the
+		// relay and the phone under its first prompt.
+		const stored = await this.taskHistory.findStoredHistoryItem(sessionId).catch(() => undefined)
 		const phase: TurnPhase = this.getTurnStateTrackerFor(sessionId).currentPhase
 		const messages = [...(task?.messageStateHandler?.getClineMessages?.() ?? [])]
 		const metrics = getApiMetrics(messages)
@@ -1703,7 +1770,7 @@ export class Controller {
 				(isActive && this.foregroundCommands.isRunning),
 			isActive,
 			working: phase === "streaming",
-			title: item ? chatDisplayTitle(item) : "",
+			title: stored ? chatDisplayTitle(stored) : item ? chatDisplayTitle(item) : "",
 			// The folder's own name, for the page's header; the full path never leaves this machine.
 			workspace: item?.cwdOnTaskInitialization
 				? (item.cwdOnTaskInitialization.split(/[\\/]/).filter(Boolean).pop() ?? "")
@@ -2540,6 +2607,22 @@ export class Controller {
 	 * Delegated straight to the history layer, whose `setTaskTitle` is the only writer that does
 	 * not also rewrite the stored prompt.
 	 */
+	/** Cline Cubed: a quiet informational line in one chat (`say: "notice"`), shown but never sent to the model. */
+	addChatNotice(sessionId: string, text: string): void {
+		this.messages.emitHookMessage({ ts: Date.now(), type: "say", say: "notice", text, partial: false }, sessionId)
+	}
+
+	/** Cline Cubed: a message with this text, coming to this chat, was sent from this paired device (Remote Control). */
+	noteNextMessageFrom(sessionId: string, deviceName: string, text: string): void {
+		this.messages.noteNextMessageFrom(sessionId, deviceName, text)
+		if (sessionId && deviceName) {
+			// Kept in the chat's stored record too, so the device survives a reload.
+			void this.taskHistory
+				.rememberSentFrom(sessionId, { text: text.trim(), at: Date.now(), device: deviceName })
+				.catch((error) => Logger.warn(`[SdkController] Could not keep a message's device for ${sessionId}:`, error))
+		}
+	}
+
 	async setTaskTitle(taskId: string, title: string): Promise<void> {
 		await this.taskHistory.setTaskTitle(taskId, title)
 		if (taskId === this.task?.taskId) {
@@ -2648,7 +2731,7 @@ export class Controller {
 		}
 		let tracker = this.turnStateTrackers.get(sessionId)
 		if (!tracker) {
-			tracker = new TurnStateTracker(this.messageTranslatorState.getMinter())
+			tracker = new TurnStateTracker(this.messageTranslatorState.getMinter(), `chat ${sessionId}`)
 			this.turnStateTrackers.set(sessionId, tracker)
 		}
 		return tracker

@@ -8,6 +8,7 @@ import { SdkTaskStartCoordinator, type SdkTaskStartCoordinatorOptions } from "./
 
 vi.mock("@/shared/services/Logger", () => ({
 	Logger: {
+		debug: vi.fn(),
 		error: vi.fn(),
 		log: vi.fn(),
 		warn: vi.fn(),

@@ -20,6 +20,7 @@
  *   STUB_BADTOOL  a tool call naming a tool that does not exist, to drive the mistake limit
  *   STUB_TOOL     a `run_commands` tool call, to reach the approval path; once the command's
  *                 result comes back, a plain "Stub reply."
+ *   STUB_STREAM   a reply streamed in 40 pieces, 100 ms apart, as a real model streams one
  *   STUB_CONSENT  a reply that asks for a go and ends with its `<consent_suggestion>` line
  *
  * THE SUGGESTED CONSENT REPLY. The extension reads the suggestion from a `<consent_suggestion>`
@@ -61,6 +62,7 @@ export const MARKERS = {
 	badTool: "STUB_BADTOOL",
 	tool: "STUB_TOOL",
 	consent: "STUB_CONSENT",
+	stream: "STUB_STREAM",
 } as const
 
 /** What the chat shows for a `STUB_CONSENT` probe, and the suggestion carried in the reply's last line. */
@@ -80,8 +82,12 @@ export type StubRequestLog = {
 	stream: boolean
 	/** The request's last user message, in full: a message can sit far past its start. */
 	lastUserText: string
+	/** Every user message since the model's last reply, in full, joined: a turn's prompt and its images can arrive as separate messages. */
+	turnUserText: string
 	/** The role of the request's latest message: `tool` when it carries a tool's result. */
 	lastRole: string
+	/** How many images the request's last user message carried as pictures. */
+	lastUserImages: number
 	/** Whether the request's system prompt carried the suggested-consent-reply instruction. */
 	hasConsentInstruction: boolean
 	/** Whether the request's last user message carried the short reminder of that instruction. */
@@ -203,7 +209,9 @@ export class StubProvider {
 			marker,
 			stream,
 			lastUserText,
+			turnUserText: this.turnUserText(messages),
 			lastRole: String(messages[messages.length - 1]?.role ?? ""),
+			lastUserImages: this.lastUserImages(messages),
 			hasConsentInstruction: this.systemText(messages).includes("<consent_suggestion>"),
 			hasConsentReminder: lastUserText.includes("<consent_reminder>"),
 		})
@@ -248,6 +256,10 @@ export class StubProvider {
 			return this.respondText(res, stream, STUB_CONSENT_REPLY_AS_SENT)
 		}
 
+		if (marker === MARKERS.stream && stream) {
+			return this.respondStreamedText(res)
+		}
+
 		return this.respondText(res, stream, "Stub reply.")
 	}
 
@@ -262,6 +274,25 @@ export class StubProvider {
 		this.sendChunk(res, { delta: { role: "assistant", content: text } })
 		this.sendChunk(res, { delta: {}, finish_reason: "stop" })
 		this.endStream(res)
+	}
+
+	/** A reply streamed in pieces, as a real model streams one, so per-piece behavior can be measured. */
+	private respondStreamedText(res: ServerResponse): void {
+		this.openStream(res)
+		const PIECES = 40
+		let sent = 0
+		const next = () => {
+			if (res.writableEnded) return
+			if (sent === PIECES) {
+				this.sendChunk(res, { delta: {}, finish_reason: "stop" })
+				this.endStream(res)
+				return
+			}
+			this.sendChunk(res, { delta: { ...(sent === 0 ? { role: "assistant" } : {}), content: `word${sent + 1} ` } })
+			sent++
+			setTimeout(next, 100)
+		}
+		next()
 	}
 
 	private respondToolCall(res: ServerResponse, stream: boolean, name: string, args: unknown): void {
@@ -392,7 +423,37 @@ export class StubProvider {
 			.join("\n")
 	}
 
+	/** How many image parts the last user message carries. */
+	private lastUserImages(messages: ChatMessage[]): number {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const m = messages[i]
+			if (m?.role !== "user") continue
+			return Array.isArray(m.content)
+				? m.content.filter((part: any) => part?.type === "image_url" || part?.type === "image").length
+				: 0
+		}
+		return 0
+	}
+
 	/** The text of the last user message, flattening the array-of-parts content shape. */
+	private turnUserText(messages: ChatMessage[]): string {
+		const texts: string[] = []
+		for (let i = messages.length - 1; i >= 0 && messages[i]?.role !== "assistant"; i--) {
+			const c = messages[i]?.content
+			if (messages[i]?.role !== "user") continue
+			if (typeof c === "string") {
+				texts.unshift(c)
+			} else if (Array.isArray(c)) {
+				texts.unshift(
+					c
+						.map((part: any) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+						.join(" "),
+				)
+			}
+		}
+		return texts.join("\n")
+	}
+
 	private lastUserText(messages: ChatMessage[]): string {
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const m = messages[i]
@@ -413,7 +474,15 @@ export class StubProvider {
 
 	/** The first marker present, in a fixed precedence so a probe carrying two is not ambiguous. */
 	private markerIn(text: string): string | null {
-		for (const marker of [MARKERS.error, MARKERS.ask, MARKERS.tool, MARKERS.badTool, MARKERS.slow, MARKERS.consent]) {
+		for (const marker of [
+			MARKERS.error,
+			MARKERS.ask,
+			MARKERS.tool,
+			MARKERS.badTool,
+			MARKERS.slow,
+			MARKERS.consent,
+			MARKERS.stream,
+		]) {
 			if (text.includes(marker)) {
 				return marker
 			}

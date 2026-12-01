@@ -547,6 +547,37 @@ describe("SdkSessionLifecycle", () => {
 		expect(sdkHost.stop).not.toHaveBeenCalled()
 	})
 
+	it("records the model settings each session starts with", async () => {
+		const sdkHost = makeSdkHost({ startResult: { sessionId: "chat-1" } })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle({ readModelSettings: () => '[["temperature",0.3]]' })
+		await lifecycle.startNewSession({ config: { sessionId: "chat-1" } } as StartInput)
+
+		expect(lifecycle.getActiveSession()?.builtModelSettings).toBe('[["temperature",0.3]]')
+	})
+
+	it("keeps a chat's records when it restarts under the same id, and drops them when it ends", async () => {
+		const sdkHost = makeSdkHost({ startResult: { sessionId: "chat-1" } })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const onSessionEnded = vi.fn()
+		const lifecycle = makeLifecycle({ onSessionEnded })
+		await lifecycle.startNewSession({ config: { sessionId: "chat-1" } } as StartInput)
+		lifecycle.setRunning(false)
+
+		const result = await lifecycle.replaceActiveSession({
+			expectedSession: lifecycle.getActiveSession()!,
+			startInput: { config: { sessionId: "chat-1" } } as StartInput,
+			disposeReason: "providerChange",
+		})
+
+		expect(result?.startResult.sessionId).toBe("chat-1")
+		expect(sdkHost.stop).toHaveBeenCalledWith("chat-1")
+		expect(onSessionEnded).not.toHaveBeenCalled()
+
+		await lifecycle.endSession("closeSession", { sessionId: "chat-1" })
+		expect(onSessionEnded).toHaveBeenCalledWith("chat-1")
+	})
+
 	it("adopts the restored session and stops the source session", async () => {
 		const restored = {
 			sessionId: "restored-session",

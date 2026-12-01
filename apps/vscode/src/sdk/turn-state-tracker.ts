@@ -1,4 +1,5 @@
 import type { TurnPhase, TurnState } from "@shared/ExtensionMessage"
+import { Logger } from "@/shared/services/Logger"
 import type { MessageIdMinter } from "./message-id-minter"
 
 // Authoritative UI-mode tracker for the current agent turn.
@@ -17,12 +18,24 @@ export class TurnStateTracker {
 	private anchorTs: number | undefined
 	private seq: number
 
-	constructor(private readonly minter: MessageIdMinter) {
+	/**
+	 * @param label Cline Cubed: which chat this tracker belongs to ("focused" for the controller's own),
+	 *   for the debug log line each change of phase writes (plan 11.27, item 2).
+	 */
+	constructor(
+		private readonly minter: MessageIdMinter,
+		private readonly label = "focused",
+	) {
 		this.seq = minter.nextSeq()
 	}
 
 	/** Set the phase (and optional anchor message ts), advancing seq. No-op metadata if unchanged. */
 	set(phase: TurnPhase, anchorTs?: number): void {
+		if (phase !== this.phase || anchorTs !== this.anchorTs) {
+			Logger.debug(
+				`[turn] ${this.label}: ${this.phase} -> ${phase}${anchorTs !== undefined ? ` (anchor ${anchorTs})` : ""}`,
+			)
+		}
 		this.phase = phase
 		this.anchorTs = anchorTs
 		this.seq = this.minter.nextSeq()

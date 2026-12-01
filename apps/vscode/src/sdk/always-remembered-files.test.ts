@@ -6,6 +6,7 @@ import {
 	addAlwaysRememberedEntry,
 	buildAlwaysRememberedPrompt,
 	describeAlwaysRememberedIssues,
+	describeAlwaysRememberedNotices,
 	groupAutomaticRuleLocations,
 	isLocalEndpoint,
 	isLocalEndpointResolved,
@@ -320,12 +321,13 @@ describe("describeAlwaysRememberedIssues", () => {
 		expect(issues[0]).toContain(missing)
 	})
 
-	it("warns when files go to a remote endpoint", async () => {
+	it("tells, as a notice and not as an issue, when files go to a remote endpoint", async () => {
 		const file = write("a.md", "alpha")
 		const files = await load([file])
 
-		expect(describeAlwaysRememberedIssues(files, { endpointIsLocal: true })).toEqual([])
-		expect(describeAlwaysRememberedIssues(files, { endpointIsLocal: false })[0]).toContain("remote")
+		expect(describeAlwaysRememberedNotices(files, { endpointIsLocal: true })).toEqual([])
+		expect(describeAlwaysRememberedNotices(files, { endpointIsLocal: false })[0]).toContain("remote")
+		expect(describeAlwaysRememberedIssues(files, { endpointIsLocal: false })).toEqual([])
 	})
 
 	it("reports when the files alone reach the compaction trigger", async () => {

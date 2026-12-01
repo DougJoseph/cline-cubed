@@ -318,11 +318,21 @@ export function describeAlwaysRememberedIssues(
 			`Always-remembered files total about ${totalTokens} estimated tokens, which alone reaches the compaction trigger of ${Math.floor(options.compactionTriggerTokens)}. No compaction can make this conversation fit. Remove or shorten a file.`,
 		)
 	}
-	const sentCount = files.filter((file) => file.status === "ok" && !file.alreadyLoadedAsRule).length
-	if (!options.endpointIsLocal && sentCount > 0) {
-		issues.push(`${sentCount} always-remembered file(s) are being sent to a remote model endpoint on every request.`)
-	}
 	return issues
+}
+
+/**
+ * Information about the always-remembered files, not a problem with them: shown as a quiet line in
+ * the chat, never as an error.
+ */
+export function describeAlwaysRememberedNotices(
+	files: readonly AlwaysRememberedFile[],
+	options: { endpointIsLocal: boolean },
+): string[] {
+	const sentCount = files.filter((file) => file.status === "ok" && !file.alreadyLoadedAsRule).length
+	return !options.endpointIsLocal && sentCount > 0
+		? [`${sentCount} always-remembered file(s) are being sent to a remote model endpoint on every request.`]
+		: []
 }
 
 export async function addAlwaysRememberedEntry(
@@ -378,6 +388,8 @@ export interface AlwaysRememberedExtensionOptions {
 	isEndpointLocal: () => Promise<boolean>
 	compactionTriggerTokens?: number
 	emitWarning: (text: string, sessionId: string | undefined) => void
+	/** A quiet informational line (`say: "notice"`), not an error. */
+	emitNotice: (text: string, sessionId: string | undefined) => void
 }
 
 /**
@@ -388,6 +400,7 @@ export function createAlwaysRememberedFilesExtension(
 	options: AlwaysRememberedExtensionOptions,
 ): NonNullable<CoreSessionConfig["extensions"]>[number] {
 	let lastWarning = ""
+	let lastNotice = ""
 	return {
 		name: "cline-always-remembered-files",
 		manifest: { capabilities: ["rules"] },
@@ -399,6 +412,12 @@ export function createAlwaysRememberedFilesExtension(
 				}
 				lastWarning = warning
 			}
+			const noticeOnChange = (notice: string) => {
+				if (notice && notice !== lastNotice) {
+					options.emitNotice(notice, sessionId)
+				}
+				lastNotice = notice
+			}
 			api.registerRule({
 				id: "cline-always-remembered-files:rules",
 				source: "always-remembered-files",
@@ -407,20 +426,23 @@ export function createAlwaysRememberedFilesExtension(
 						const entries = readAlwaysRememberedFilesGlobally()
 						if (entries.length === 0) {
 							warnOnChange("")
+							noticeOnChange("")
 							return ""
 						}
 						const files = await loadAlwaysRememberedFiles(entries, {
 							workspaceRoot: options.cwd,
 							ruleSearchPaths: resolveRulesConfigSearchPaths(options.cwd),
 						})
+						const endpointIsLocal = await options.isEndpointLocal()
 						const issues = describeAlwaysRememberedIssues(files, {
-							endpointIsLocal: await options.isEndpointLocal(),
+							endpointIsLocal,
 							compactionTriggerTokens: options.compactionTriggerTokens,
 						})
 						for (const issue of issues) {
 							Logger.warn(`[AlwaysRememberedFiles] ${issue}`)
 						}
 						warnOnChange(issues.join("\n"))
+						noticeOnChange(describeAlwaysRememberedNotices(files, { endpointIsLocal }).join("\n"))
 						return buildAlwaysRememberedPrompt(files)
 					} catch (error) {
 						Logger.error("[AlwaysRememberedFiles] Failed to build the always-remembered block:", error)

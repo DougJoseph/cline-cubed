@@ -27,7 +27,21 @@ export class Logger {
 
 	private static subscribers: Set<(msg: string) => void> = new Set()
 
+	/**
+	 * Cline Cubed: true once shutdown is complete. From then on `output` sends nothing to the
+	 * subscribers, because the destinations they write to (the output channel) are closed.
+	 */
+	private static shutdownComplete = false
+
+	/** Tell Logger that shutdown is complete: after this it sends nothing to its subscribers. */
+	static setShutdownComplete(): void {
+		Logger.shutdownComplete = true
+	}
+
 	private static output(msg: string): void {
+		if (Logger.shutdownComplete) {
+			return
+		}
 		for (const subscriber of Logger.subscribers) {
 			try {
 				subscriber(msg)

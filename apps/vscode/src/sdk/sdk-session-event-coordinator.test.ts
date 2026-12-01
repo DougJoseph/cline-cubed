@@ -36,6 +36,66 @@ describe("SdkSessionEventCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	describe("while a reply streams", () => {
+		const piece = (ts: number): ClineMessage => ({ ts, type: "say", say: "text", text: "wor", partial: true })
+
+		it("still emits every streamed piece but posts no whole state for events of only partial messages", async () => {
+			const { coordinator, options, event } = makeCoordinator({
+				translation: { messages: [piece(1), piece(2)], sessionEnded: false, turnComplete: false },
+			})
+
+			await coordinator.handleSessionEvent(event)
+
+			expect(options.messages.appendAndEmit).toHaveBeenCalledWith([piece(1), piece(2)], event)
+			expect(options.postStateToWebview).not.toHaveBeenCalled()
+		})
+
+		it("posts the whole state when a piece finishes (a message that is not partial)", async () => {
+			const finished: ClineMessage = { ts: 1, type: "say", say: "text", text: "word", partial: false }
+			const { coordinator, options, event } = makeCoordinator({
+				translation: { messages: [piece(2), finished], sessionEnded: false, turnComplete: false },
+			})
+
+			await coordinator.handleSessionEvent(event)
+
+			expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		})
+
+		it("posts the whole state when the turn ends, even if the event's messages are all partial", async () => {
+			const { coordinator, options, event } = makeCoordinator({
+				translation: { messages: [piece(1)], sessionEnded: false, turnComplete: true },
+			})
+
+			await coordinator.handleSessionEvent(event)
+
+			expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		})
+
+		it("posts the whole state when the session ends, even if the event's messages are all partial", async () => {
+			const { coordinator, options, event } = makeCoordinator({
+				translation: { messages: [piece(1)], sessionEnded: true, turnComplete: false },
+			})
+
+			await coordinator.handleSessionEvent(event)
+
+			expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		})
+
+		it("posts the whole state for a submitted queued prompt, even if the event's messages are all partial", async () => {
+			const { coordinator, options, event } = makeCoordinator({
+				translation: { messages: [piece(1)], sessionEnded: false, turnComplete: false },
+			})
+			const submitted = {
+				type: "pending_prompt_submitted",
+				payload: { sessionId: event.payload.sessionId, prompt: "next", delivery: "queue" },
+			} as unknown as CoreSessionEvent
+
+			await coordinator.handleSessionEvent(submitted)
+
+			expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		})
+	})
+
 	it("filters late completion messages after cancellation", async () => {
 		const { coordinator, options, event } = makeCoordinator({
 			activeSession: makeActiveSession({ isRunning: false }),

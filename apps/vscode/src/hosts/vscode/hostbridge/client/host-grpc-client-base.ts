@@ -3,6 +3,10 @@ import { StreamingCallbacks } from "@/hosts/host-provider-types"
 import { GrpcHandler } from "@/hosts/vscode/hostbridge-grpc-handler"
 import { Logger } from "@/shared/services/Logger"
 
+// Cline Cubed: the one host call whose failure is never logged (see the unary client's catch).
+const DEBUG_LOG_SERVICE = "host.EnvService"
+const DEBUG_LOG_METHOD = "debugLog"
+
 // Generic type for any protobuf service definition
 export type ProtoService = {
 	name: string
@@ -98,7 +102,12 @@ export function createGrpcClient<T extends ProtoService>(service: T): GrpcClient
 						}
 						resolve(response)
 					} catch (e) {
-						Logger.log(`[DEBUG] gRPC host ERR to ${service.fullName}.${methodKey} req:${requestId} err:${e}`)
+						// Cline Cubed: a failed `EnvService.debugLog` call is not logged. The Logger sends
+						// every line to `debugLog`, so logging its failure would send another line to the
+						// same failing call, and so on without end.
+						if (!(service.fullName === DEBUG_LOG_SERVICE && methodKey === DEBUG_LOG_METHOD)) {
+							Logger.log(`[DEBUG] gRPC host ERR to ${service.fullName}.${methodKey} req:${requestId} err:${e}`)
+						}
 						reject(e)
 					}
 				})

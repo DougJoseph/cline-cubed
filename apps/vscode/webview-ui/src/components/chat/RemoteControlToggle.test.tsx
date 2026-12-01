@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import RemoteControlToggle from "./RemoteControlToggle"
 
@@ -40,6 +40,8 @@ let pairedDevices: Array<{ id: string; name: string; createdAt: number; lastUsed
 let pairingLifetimeSeconds = 600
 /** The host of a relay already installed at the Relay URL, as the export reports it; "" for none. */
 let installedRelayHost = ""
+/** What "Unpair every device" answers with: "" when it works, a named failure when it does not. */
+let unpairAllError = ""
 
 vi.mock("@/services/grpc-client", () => ({
 	RemoteControlServiceClient: {
@@ -60,6 +62,13 @@ vi.mock("@/services/grpc-client", () => ({
 		}),
 		setChatShared: async () => ({}),
 		removePairedDevice: async () => ({}),
+		removeAllPairedDevices: async () => {
+			if (unpairAllError) {
+				return { devices: [...pairedDevices], error: unpairAllError }
+			}
+			pairedDevices = []
+			return { devices: [], error: "" }
+		},
 		toggleRemoteControl: async () => ({}),
 		setRelaySettings: async () => ({ error: "" }),
 		revealRelayInstaller: async () => ({}),
@@ -109,6 +118,20 @@ describe("Remote Control popover — pairing a device", () => {
 		expect(byTestId("remote-control-pairing-close")).not.toBeNull()
 	})
 
+	it("copies the pairing code alone to the clipboard with the button beside it", async () => {
+		const writeText = vi.fn(async () => {})
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+		render(<RemoteControlToggle />)
+		await openPopover()
+		await pair()
+		const copy = screen.getByTestId("remote-control-pairing-copy")
+		expect(copy.getAttribute("title")).toBe("Copy code")
+		expect(copy.querySelector(".codicon-copy")).not.toBeNull()
+		fireEvent.click(copy)
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith("ABCD-EFGH"))
+		await waitFor(() => expect(copy.querySelector(".codicon-check")).not.toBeNull())
+	})
+
 	it("closes the pairing popover with its ×, and leaves the Remote Control popover open", async () => {
 		render(<RemoteControlToggle />)
 		await openPopover()
@@ -154,6 +177,88 @@ describe("Remote Control popover — pairing a device", () => {
 		await pair()
 		await waitFor(() => expect(byTestId("remote-control-pairing-popover")).toBeNull(), { timeout: 5000 })
 		expect(byTestId("remote-control-close")).not.toBeNull()
+	})
+})
+
+describe("Remote Control popover — unpairing every device", () => {
+	beforeEach(() => {
+		pairedDevices = [
+			{ id: "a1b2c3d4e5f60708", name: "iPhone", createdAt: 1, lastUsedAt: 1, lastSeenAt: 1 },
+			{ id: "b1b2c3d4e5f60708", name: "iPad", createdAt: 1, lastUsedAt: 1, lastSeenAt: 1 },
+		]
+		unpairAllError = ""
+		extensionState.remoteControl.relayState = "connected"
+	})
+
+	/** Opens the devices popup and confirms Unpair every device. */
+	async function unpairAll() {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		await waitFor(() => expect(byTestId("remote-control-devices-see-all")).not.toBeNull())
+		fireEvent.click(screen.getByTestId("remote-control-devices-see-all"))
+		await waitFor(() => expect(byTestId("remote-control-unpair-all")).not.toBeNull())
+		fireEvent.click(screen.getByTestId("remote-control-unpair-all"))
+		fireEvent.click(screen.getByTestId("remote-control-unpair-all-yes"))
+		await waitFor(() => expect(byTestId("remote-control-devices-note")).not.toBeNull())
+		return screen.getByTestId("remote-control-devices-note")
+	}
+
+	it("drops that note once a device pairs again while the devices popup is open", async () => {
+		pairingLifetimeSeconds = 600
+		await unpairAll()
+		const panel = screen.getByTestId("remote-control-devices-panel")
+		pairedDevices = [{ id: "ffeeddccbbaa9988", name: "iPhone", createdAt: 2, lastUsedAt: 2 }]
+		fireEvent.click(within(panel).getByText("Pair a device"))
+		await waitFor(() => expect(screen.getAllByTestId("remote-control-device-row")).toHaveLength(1), { timeout: 5000 })
+		expect(byTestId("remote-control-devices-note")).toBeNull()
+	}, 10_000)
+
+	it("says in the devices popup that every device is unpaired, as a plain note", async () => {
+		const note = await unpairAll()
+		expect(note.textContent).toBe("Every device is unpaired. Each one has to pair again to use the relay.")
+		expect(note.className).not.toContain("text-error")
+		expect(byTestId("remote-control-devices-panel")?.contains(note)).toBe(true)
+	})
+
+	it("shows a failure there as an error, with the devices still listed", async () => {
+		unpairAllError = "relay_devices_remove_all_500"
+		const note = await unpairAll()
+		expect(note.textContent).toBe("relay_devices_remove_all_500")
+		expect(note.className).toContain("text-error")
+		expect(screen.getAllByTestId("remote-control-device-row")).toHaveLength(2)
+	})
+})
+
+describe("Remote Control popover — the relay notice box in front of it", () => {
+	it("stays open when the relay notice box standing in front of it is clicked or closed", async () => {
+		render(
+			<>
+				<RemoteControlToggle />
+				<div data-testid="relay-notice-backdrop" />
+				<div data-testid="relay-notice-popup">
+					<button type="button">Close</button>
+				</div>
+			</>,
+		)
+		await openPopover()
+		for (const target of [screen.getByText("Close"), screen.getByTestId("relay-notice-backdrop")]) {
+			fireEvent.mouseDown(target)
+			fireEvent.click(target)
+		}
+		expect(byTestId("remote-control-close")).not.toBeNull()
+	})
+
+	it("still closes on a click anywhere else outside it", async () => {
+		render(
+			<>
+				<RemoteControlToggle />
+				<div data-testid="elsewhere">elsewhere</div>
+			</>,
+		)
+		await openPopover()
+		fireEvent.mouseDown(screen.getByTestId("elsewhere"))
+		fireEvent.click(screen.getByTestId("elsewhere"))
+		await waitFor(() => expect(byTestId("remote-control-close")).toBeNull())
 	})
 })
 
@@ -217,5 +322,35 @@ describe("Remote Control popover — the saved installer's steps", () => {
 			shownOnceConnected: false,
 			shownAfterGetInstaller: true,
 		})
+	})
+})
+
+describe("Remote Control popover — a relay on the installed base that lists no abilities", () => {
+	afterEach(() => {
+		Object.assign(extensionState.remoteControl, { relayNotice: "", relayNoticeKind: "" })
+	})
+
+	it("sums the notice up as a new index.php being available, with Get installer beside it", async () => {
+		Object.assign(extensionState.remoteControl, {
+			relayNotice:
+				"Our goal in the last update was a thin-client relay for Remote Control that never needs manual updating.",
+			relayNoticeKind: "newer-base",
+		})
+		render(<RemoteControlToggle />)
+		await openPopover()
+		await waitFor(() => expect(byTestId("remote-control-relay-notice-toggle")?.textContent).toBe("New index.php available"))
+		expect(byTestId("remote-control-relay-notice-installer")).not.toBeNull()
+	})
+})
+
+describe("Remote Control popover — /remote-control with no relay set up", () => {
+	it("opens at Relay settings when asked", async () => {
+		render(<RemoteControlToggle />)
+		expect(byTestId("remote-control-close")).toBeNull()
+		act(() => {
+			window.dispatchEvent(new CustomEvent("cline-cubed:open-remote-control-settings"))
+		})
+		await waitFor(() => expect(byTestId("remote-control-close")).not.toBeNull())
+		await waitFor(() => expect(byTestId("relay-url-input")).not.toBeNull())
 	})
 })

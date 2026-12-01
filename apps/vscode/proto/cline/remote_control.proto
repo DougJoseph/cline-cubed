@@ -28,14 +28,27 @@ service RemoteControlService {
   rpc setRelaySettings(RelaySettingsRequest) returns (RelaySettings);
   // Share one chat with paired devices, or stop sharing it. Persisted machine-wide.
   rpc setChatShared(ChatShareRequest) returns (RemoteControlStatus);
+  // `/remote-control` in a chat: share it, or stop sharing it if it already is. Sharing turns Remote
+  // Control on when it is off. With no relay set up, nothing changes and needs_setup is true.
+  rpc toggleChatSharing(StringRequest) returns (ChatShareToggleResult);
   // A single-use code, valid ten minutes, that a device enters to pair with the relay.
   rpc createPairingCode(EmptyRequest) returns (PairingCode);
   // The devices paired with the relay.
   rpc listPairedDevices(EmptyRequest) returns (PairedDevices);
   // Unpair one device by its id; answers with the devices still paired.
   rpc removePairedDevice(StringRequest) returns (PairedDevices);
+  // Unpair every device at once; answers with the devices still paired, none when it worked.
+  rpc removeAllPairedDevices(EmptyRequest) returns (PairedDevices);
+  // Give the relay a new key and store it, the old key staying in force until the new one is confirmed.
+  rpc replaceRelayKey(EmptyRequest) returns (RelaySettings);
   // Cline Cubed: the relay notice popup was closed or acted on; it does not open again on this connection
   rpc dismissRelayNotice(EmptyRequest) returns (RemoteControlStatus);
+}
+
+message ChatShareToggleResult {
+  bool shared = 1; // The chat is shared now
+  bool needs_setup = 2; // No relay URL or key is set; nothing was changed
+  string error = 3;
 }
 
 message ChatShareRequest {
@@ -109,8 +122,9 @@ message RemoteControlStatus {
   string relay_data_dir = 10; // Where the relay keeps its data on the server; empty when not connected
   string relay_notice = 11; // Something about the relay worth saying while it works, such as being out of date; empty for nothing
   string relay_notice_popup_title = 12; // A relay notice waiting to be shown as a popup, titled "Cline Cubed - Remote Control Relay - …"; empty when none is waiting
-  string relay_notice_kind = 13; // update-needed | behind | update-failed; empty with no notice
+  string relay_notice_kind = 13; // update-needed | behind | update-failed | newer-base; empty with no notice
   string relay_installed_version = 14; // The Cline Cubed version that wrote the relay's index.php; empty until known
   string relay_display_version = 15; // The version of the chat display code the relay serves; empty until known
   string relay_display_source = 16; // sent (auto-updated by Cline Cubed) | built-in (from the installed base); empty until known
+  string relay_check = 17; // What the relay's own check found after a failure or a reported problem, in plain words; empty when none
 }

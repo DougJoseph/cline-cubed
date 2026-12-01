@@ -12,6 +12,16 @@ import {
 // history; the mapping must recognize the wrapped shape, not just raw text.
 const wrapped = (text: string, mode = "act") => `<user_input mode="${mode}">${text}</user_input>`
 
+describe("the attachments-only prompt", () => {
+	it("is kept out of the transcript like the resumption prompt", () => {
+		expect(isSyntheticUserPrompt("[ATTACHMENTS ONLY] The user sent this with no text.")).toBe(true)
+		expect(
+			isSyntheticUserPrompt('<user_input mode="act">[ATTACHMENTS ONLY] The user sent this with no text.</user_input>'),
+		).toBe(true)
+		expect(isSyntheticUserPrompt("look at this")).toBe(false)
+	})
+})
+
 describe("isSyntheticUserPrompt", () => {
 	it("flags task resumption and act-mode continuation prompts", () => {
 		expect(isSyntheticUserPrompt("[TASK RESUMPTION] Please continue where you left off.")).toBe(true)
@@ -29,9 +39,9 @@ describe("isSyntheticUserPrompt", () => {
 	})
 
 	it("flags hook-injected context blocks", () => {
-		expect(
-			isSyntheticUserPrompt('<hook_context source="PreToolUse" tool_name="read_files">\nNOTE\n</hook_context>'),
-		).toBe(true)
+		expect(isSyntheticUserPrompt('<hook_context source="PreToolUse" tool_name="read_files">\nNOTE\n</hook_context>')).toBe(
+			true,
+		)
 	})
 
 	it("flags synthetic prompts that carry a mode-switch notice", () => {

@@ -109,6 +109,7 @@ function convertClineSayToProtoEnum(say: AppClineSay | undefined): ClineSay | un
 		subagent_usage: ClineSay.SUBAGENT_USAGE,
 		compaction: ClineSay.COMPACTION,
 		consent_suggestion: ClineSay.CONSENT_SUGGESTION,
+		notice: ClineSay.NOTICE,
 	}
 
 	const result = mapping[say]
@@ -160,6 +161,7 @@ function convertProtoEnumToClineSay(say: ClineSay): AppClineSay | undefined {
 		[ClineSay.SUBAGENT_USAGE]: "subagent_usage",
 		[ClineSay.COMPACTION]: "compaction",
 		[ClineSay.CONSENT_SUGGESTION]: "consent_suggestion",
+		[ClineSay.NOTICE]: "notice",
 	}
 
 	return mapping[say]
@@ -195,6 +197,8 @@ export function convertClineMessageToProto(message: AppClineMessage): ProtoCline
 		partial: message.partial ?? false,
 		// Real wall-clock creation time. 0 = unstamped (classic/legacy path).
 		createdAt: message.createdAt ?? 0,
+		// The paired device a Remote Control message came from; "" for one typed in VS Code.
+		sentFrom: message.sentFrom ?? "",
 		// Convergent-replica fields (default 0 = unstamped, e.g. classic/legacy path).
 		seq: message.seq ?? 0,
 		epoch: message.epoch ?? 0,
@@ -268,6 +272,9 @@ export function convertProtoToClineMessage(protoMessage: ProtoClineMessage): App
 	// leave undefined so the webview treats it as absent rather than epoch 0.
 	if (protoMessage.createdAt && protoMessage.createdAt !== 0) {
 		message.createdAt = protoMessage.createdAt
+	}
+	if (protoMessage.sentFrom) {
+		message.sentFrom = protoMessage.sentFrom
 	}
 	if (protoMessage.lastCheckpointHash !== "") {
 		message.lastCheckpointHash = protoMessage.lastCheckpointHash

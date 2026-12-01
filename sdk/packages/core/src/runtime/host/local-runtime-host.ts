@@ -73,6 +73,7 @@ import {
 	SessionManifestSchema,
 } from "../../session/models/session-manifest";
 import type { SessionRow } from "../../session/models/session-row";
+import { mergeMetadata } from "../../session/services/persistence-service";
 import type { RootSessionArtifacts } from "../../session/services/session-service";
 import { createCoreSessionSnapshot } from "../../session/session-snapshot";
 import { SessionVersioningService } from "../../session/session-versioning-service";
@@ -496,12 +497,14 @@ export class LocalRuntimeHost implements RuntimeHost {
 					sessionId,
 				));
 			if (existingManifest) {
-				manifest = existingManifest;
+				// LOCAL PATCH (2026-11-30): the resumed session runs in this process, not the one that
+				// first created it; the manifest names this one. See `pid` in types/session.ts.
+				manifest = { ...existingManifest, pid: process.pid };
 				resumedArtifacts = {
 					manifestPath,
 					messagesPath: existingManifest.messages_path || messagesPath,
 					compactionPath: existingManifest.compaction_path,
-					manifest: existingManifest,
+					manifest,
 				};
 				resumedCompactionState =
 					await this.invokeOptionalValue<SessionCompactionState>(
@@ -1307,6 +1310,31 @@ export class LocalRuntimeHost implements RuntimeHost {
 				removeMetadataKeys: updates.removeMetadataKeys,
 			},
 		);
+		// LOCAL PATCH (2026-11-29): a session that is open keeps its own copy of its metadata in
+		// memory, and the store's write above never reaches it. Left stale, that copy is answered for
+		// the open session (`getSession`) and spread over the saved metadata by the git refresh, which
+		// wrote a chat's old name back over a rename. So a write that lands is applied to the open
+		// session's copy, and its manifest copy, the same way the store applied it.
+		const open = this.sessions.get(sessionId);
+		const changesMetadata =
+			updates.metadata !== undefined ||
+			(updates.removeMetadataKeys?.length ?? 0) > 0;
+		if (result?.updated === true && open && changesMetadata) {
+			open.sessionMetadata = mergeMetadata(
+				open.sessionMetadata,
+				updates.metadata,
+				updates.removeMetadataKeys,
+			);
+			if (open.artifacts) {
+				open.artifacts.manifest.metadata = mergeMetadata(
+					open.artifacts.manifest.metadata as
+						| Record<string, unknown>
+						| undefined,
+					updates.metadata,
+					updates.removeMetadataKeys,
+				);
+			}
+		}
 		return { updated: result?.updated === true };
 	}
 
@@ -2478,6 +2506,9 @@ export class LocalRuntimeHost implements RuntimeHost {
 				if (isNonTerminalSessionStatus(status)) {
 					delete manifest.ended_at;
 					manifest.exit_code = null;
+					// LOCAL PATCH (2026-11-30): a running or idle session lives in this process.
+					// See `pid` in types/session.ts.
+					manifest.pid = process.pid;
 				} else {
 					manifest.ended_at = result.endedAt ?? nowIso();
 					manifest.exit_code = typeof exitCode === "number" ? exitCode : null;

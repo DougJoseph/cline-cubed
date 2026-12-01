@@ -78,6 +78,7 @@ enum ClineSay {
   PLAN_COMPLETION_RESULT = 38;
   // Cline Cubed: a suggested consent reply for the chat input; never shown as a row.
   CONSENT_SUGGESTION = 39;
+  NOTICE = 40; // Cline Cubed: a quiet informational line, drawn in faint gray
 }
 
 // Enum for ClineSayTool tool types
@@ -241,6 +242,10 @@ message ClineMessage {
   // merge key (see message-id-minter.ts) and is NOT a clock. 0 = unstamped
   // (classic/legacy or history-loaded messages).
   int64 created_at = 26;
+
+  // Cline Cubed: the paired device a Remote Control message was sent from, by the name it gave
+  // when it paired; empty for a message typed in VS Code.
+  string sent_from = 27;
 }
 
 message ShowWebviewEvent {
@@ -315,4 +320,7 @@ service UiService {
 
   // Tracks intent signals before task creation or first model activity
   rpc trackIntent(IntentEvent) returns (Empty);
+
+  // Cline Cubed: a line from a chat panel for the debug log (written only while debug logging is on)
+  rpc logPanelDebug(StringRequest) returns (Empty);
 }

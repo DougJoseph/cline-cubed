@@ -93,10 +93,10 @@ function withoutConversation(state: ExtensionState): Partial<ExtensionState> {
  * the session IT is showing — so a chat renders its own conversation and never another's.
  *
  * - `sessionId` names the session whose state changed. Surfaces showing a DIFFERENT session are
- *   given their own snapshot instead, via `buildForSession`, so an update for one chat never
- *   blanks or overwrites another.
+ *   skipped (Cline Cubed: nothing is built or sent for them), so an update for one chat never
+ *   blanks, overwrites or rebuilds another.
  * - When `sessionId` is omitted the update is not tied to a particular chat, so every surface is
- *   served its own session's snapshot.
+ *   served its own session's snapshot, built with `buildForSession`.
  * - A surface on the new-chat home gets the snapshot with conversation fields omitted.
  * - A surface whose session cannot be built (`buildForSession` returns null — the session is not
  *   resident) ALSO gets the conversation-omitted snapshot, so it keeps what it is displaying.
@@ -136,6 +136,14 @@ export async function sendStateUpdate(
 
 	for (const responseStream of activeStateSubscriptions) {
 		const surfaceSession = sessionForStream(responseStream)
+
+		// Cline Cubed: a push that names a chat is about that chat alone. A surface showing a
+		// DIFFERENT chat is skipped outright, and nothing is built for it: stock Cline built and sent
+		// that surface's whole state again (megabytes, with photos in it) though nothing in it had
+		// changed. A push naming no chat (settings and the like) still reaches every surface.
+		if (sessionId !== undefined && typeof surfaceSession === "string" && surfaceSession !== sessionId) {
+			continue
+		}
 
 		let payload: string | undefined
 		if (surfaceSession === undefined) {

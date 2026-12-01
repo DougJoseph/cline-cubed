@@ -1,3 +1,4 @@
+import type { CoreSessionEvent } from "@cline/core"
 import type { ExtensionState } from "@shared/ExtensionMessage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MessageTranslatorState } from "./message-translator"
@@ -75,6 +76,38 @@ describe("WebviewGrpcBridge", () => {
 			await new Promise((resolve) => setTimeout(resolve, 10))
 
 			expect(sendPartialMessageEvent).toHaveBeenCalledTimes(2)
+		})
+	})
+
+	describe("turn-end state pushes", () => {
+		const eventOf = (type: string, payload: Record<string, unknown>) =>
+			({ type, payload: { sessionId: "s1", ...payload } }) as unknown as CoreSessionEvent
+
+		it.each([
+			["done", eventOf("agent_event", { event: { type: "done" } })],
+			["error", eventOf("agent_event", { event: { type: "error" } })],
+			["ended", eventOf("ended", {})],
+		])("on %s, posts through the controller's coalescing post for that session, and sends no state itself", async (_name, event) => {
+			const { sendStateUpdate } = await import("@core/controller/state/subscribeToState")
+			const postState = vi.fn().mockResolvedValue(undefined)
+			bridge.setPostStateFn(postState)
+
+			bridge.createListener()([], event)
+			await new Promise((resolve) => setTimeout(resolve, 10))
+
+			expect(postState).toHaveBeenCalledOnce()
+			expect(postState).toHaveBeenCalledWith("s1")
+			expect(sendStateUpdate).not.toHaveBeenCalled()
+		})
+
+		it("posts no state for an event that is not a turn end", async () => {
+			const postState = vi.fn().mockResolvedValue(undefined)
+			bridge.setPostStateFn(postState)
+
+			bridge.createListener()([], eventOf("status", { status: "running" }))
+			await new Promise((resolve) => setTimeout(resolve, 10))
+
+			expect(postState).not.toHaveBeenCalled()
 		})
 	})
 

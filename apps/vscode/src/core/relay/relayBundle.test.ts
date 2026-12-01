@@ -85,14 +85,17 @@ describe("buildRelayInstaller", () => {
 
 	it("caps the queue at the bound the hub keeps and counts what it discards", () => {
 		const php = installer()
-		assert.ok(php.includes("const QUEUE_CAP = 200_000;"))
+		assert.ok(php.includes("'queueEvents' => [200_000, 1_000, 1_000_000],"))
+		assert.ok(php.includes("limit('queueEvents')"))
 		assert.ok(php.includes("'dropped'"))
 	})
 
 	it("expires queued events and whole sessions", () => {
 		const php = installer()
-		assert.ok(php.includes("const EVENT_TTL_SECONDS = 3600;"))
-		assert.ok(php.includes("const SESSION_TTL_SECONDS = 86400;"))
+		assert.ok(php.includes("'eventSeconds' => [3600, 60, 86400],"))
+		assert.ok(php.includes("'chatSeconds' => [86400, 3600, 2592000],"))
+		assert.ok(php.includes("limit('eventSeconds')"))
+		assert.ok(php.includes("limit('chatSeconds')"))
 	})
 
 	it("explains itself on the install page, because no separate notes file ships", () => {
@@ -100,6 +103,35 @@ describe("buildRelayInstaller", () => {
 		for (const line of ["What this relay does not do", "no database", "document root", "file-integrity scanners"]) {
 			assert.ok(php.includes(line), `the install page is missing ${line}`)
 		}
+	})
+})
+
+describe("the installed base's POST /poll route", () => {
+	const pollRoute = () => {
+		const php = installer()
+		const start = php.indexOf("$path === '/poll'")
+		return php.slice(start, php.indexOf("send(200, ['sessions'", start))
+	}
+
+	it("saves a chat's file only when its queue held events or its expiry is more than 60 seconds stale", () => {
+		const route = pollRoute()
+		// Read before the queue is emptied, so a poll that hands out or prunes anything is a write.
+		assert.ok(route.indexOf("$queueHeld = !empty($session['inbound']);") < route.indexOf("readQueue($session, 'inbound'"))
+		assert.ok(route.includes("$session['expiresAt'] >= $renewedExpiry - 60"))
+		// The unchanged chat is answered without a save: the unlock and the result come before saveSession.
+		const skip = route.slice(route.indexOf("if (!$queueHeld"), route.indexOf("saveSession"))
+		assert.ok(skip.includes("unlockData($lock);") && skip.includes("continue;"), "the skip does not unlock and move on")
+		assert.ok(!skip.includes("saveSession"))
+	})
+
+	it("still reports relay_save_failed for a save that fails, as before", () => {
+		const route = pollRoute()
+		assert.ok(route.includes("if (!saveSession($id, $session)) {"))
+		assert.ok(route.includes("'error' => 'relay_save_failed'"))
+	})
+
+	it("says why the write is skipped, in a Cline Cubed comment", () => {
+		assert.ok(pollRoute().includes("// Cline Cubed: a poll that finds the queue empty"))
 	})
 })
 

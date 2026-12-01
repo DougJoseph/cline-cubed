@@ -8,6 +8,7 @@ import Thumbnails from "@/components/common/Thumbnails"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { StateServiceClient, TaskServiceClient } from "@/services/grpc-client"
+import { DeviceIcon, deviceBrowser, deviceShortName } from "./remoteControlParts"
 import { highlightText } from "./task-header/Highlights"
 
 interface UserMessageProps {
@@ -22,6 +23,8 @@ interface UserMessageProps {
 	 * counter, not a clock).
 	 */
 	createdAt?: number
+	/** The paired device a Remote Control message was sent from, by its paired name; absent when typed in VS Code. */
+	sentFrom?: string
 	sendMessageFromChatRow?: (text: string, images: string[], files: string[]) => void
 	canRestoreWorkspace?: boolean
 }
@@ -100,10 +103,11 @@ export function messageTimePieces(
  * - A real `<div>`, never a CSS-block span: the clipboard serializes by HTML semantics, and a
  *   span glued a copied label to the text on one line ("4:52:42.596 PMtest again…").
  */
-export const MessageTimeLabel: React.FC<{ createdAt?: number; speaker: "User" | "AI"; inline?: boolean }> = ({
+export const MessageTimeLabel: React.FC<{ createdAt?: number; speaker: "User" | "AI"; inline?: boolean; sentFrom?: string }> = ({
 	createdAt,
 	speaker,
 	inline = false,
+	sentFrom,
 }) => {
 	const pieces = useMemo(() => messageTimePieces(createdAt), [createdAt])
 	if (!pieces) {
@@ -117,7 +121,8 @@ export const MessageTimeLabel: React.FC<{ createdAt?: number; speaker: "User" | 
 	// selection's edge, which is exactly where the topmost label always sits (Doug's copy test,
 	// 2026-08-30).
 	return (
-		<div className={`${inline ? "msg-time-inline" : "msg-time-label"} text-[11px]`}>
+		<div
+			className={`${inline ? "msg-time-inline" : "msg-time-label"}${speaker === "User" && !inline ? " msg-time-user" : ""} text-[11px]`}>
 			{/* Copy-only speaker prefix (Doug's idea, 2026-08-30): invisible always, so every
 			    paste self-labels which side spoke. */}
 			<span className="msg-copy-only">{speaker}: </span>
@@ -125,6 +130,19 @@ export const MessageTimeLabel: React.FC<{ createdAt?: number; speaker: "User" | 
 			{pieces.hourMinute}
 			<span className="msg-time-detail">{pieces.secondsMs}</span>
 			{pieces.tail}
+			{/* A message sent from a paired device (Remote Control): a small device icon right of the
+			    time, and the device named in the expanded label (Doug's design, 2026-11-30). */}
+			{sentFrom ? (
+				<>
+					<span className="msg-time-detail">
+						{` · ${deviceShortName(sentFrom)}`}
+						{deviceBrowser(sentFrom) ? ` · ${deviceBrowser(sentFrom)}` : ""}
+					</span>
+					<span className="msg-time-device" data-testid="msg-time-device">
+						<DeviceIcon name={sentFrom} size={11} />
+					</span>
+				</>
+			) : null}
 		</div>
 	)
 }
@@ -137,7 +155,15 @@ function formatBridgeTime(ts: number): string {
 	return new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 }
 
-const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageTs, createdAt, canRestoreWorkspace = true }) => {
+const UserMessage: React.FC<UserMessageProps> = ({
+	text,
+	images,
+	files,
+	messageTs,
+	createdAt,
+	sentFrom,
+	canRestoreWorkspace = true,
+}) => {
 	const [isEditing, setIsEditing] = useState(false)
 	const [editedText, setEditedText] = useState(text ?? "")
 	const [editedImages, setEditedImages] = useState(images ?? [])
@@ -343,7 +369,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 				</div>
 			) : (
 				<>
-					<MessageTimeLabel createdAt={createdAt} speaker="User" />
+					<MessageTimeLabel createdAt={createdAt} sentFrom={sentFrom} speaker="User" />
 					<span className="ph-no-capture text-sm" style={{ display: "block" }}>
 						{highlightedText}
 					</span>

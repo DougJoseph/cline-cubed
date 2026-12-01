@@ -67,7 +67,7 @@ const RelayNoticeModal = ({ held }: { held: boolean }) => {
 							Turn on automatic updates
 						</VSCodeButton>
 					)}
-					{(kind === "update-needed" || kind === "behind") && (
+					{(kind === "update-needed" || kind === "behind" || kind === "newer-base") && (
 						<VSCodeButton
 							appearance={kind === "behind" ? "secondary" : "primary"}
 							data-testid="relay-notice-get-installer"

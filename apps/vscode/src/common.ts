@@ -25,6 +25,16 @@ import { getLatestAnnouncementId } from "./utils/announcements"
 import { arePathsEqual } from "./utils/path"
 
 /**
+ * Cline Cubed: sends one Logger line to the host's debug log. The call returns a promise; when it
+ * rejects, the rejection is dropped here. It is not logged through Logger, because Logger sends
+ * every line back to this function, so a failing write would log itself without end. The Logger's
+ * own try/catch cannot catch a rejection that happens after the subscriber has returned.
+ */
+export function forwardLogToHostDebugLog(msg: string): void {
+	Promise.resolve(HostProvider.env.debugLog({ value: msg })).catch(() => {})
+}
+
+/**
  * Performs intialization for Cline that is common to all platforms.
  *
  * @param context
@@ -34,7 +44,7 @@ import { arePathsEqual } from "./utils/path"
 export async function initialize(storageContext: StorageContext): Promise<WebviewProvider> {
 	// Configure the shared Logging class to use HostProvider's output channels and debug logger
 	Logger.subscribe((msg: string) => HostProvider.get().logToChannel(msg)) // File system logging
-	Logger.subscribe((msg: string) => HostProvider.env.debugLog({ value: msg })) // Host debug logging
+	Logger.subscribe(forwardLogToHostDebugLog) // Host debug logging
 
 	// Register the SDK early logger so diagnostic events from
 	// ProviderSettingsManager, RuntimeOAuthTokenManager, and Cline auth
@@ -186,6 +196,10 @@ export async function tearDown(): Promise<void> {
 		syncWorker().dispose()
 		clearOnboardingModelsCache()
 
+		// Cline Cubed: `deactivate` already ended the hook processes and saved the state as its first
+		// step, because VS Code can end the extension host before shutdown finishes. This call and
+		// the flush in the `finally` below stay: they find nothing left to do unless something
+		// changed while the chats closed.
 		// Kill any running hook processes to prevent zombies
 		await HookProcessRegistry.terminateAll()
 		// Clean up hook discovery cache

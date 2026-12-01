@@ -269,7 +269,27 @@ vscode-dropdown::part(listbox) {
 	   nothing (Doug: the instant pivot was jarring). */
 	transition-delay: 280ms;
 }
-/* Copy-only text (the "User: " / "AI: " speaker prefixes): always in the DOM so every
+/* Cline Cubed: the small icon of the paired device a Remote Control message was sent from, just
+   right of the time and as faint as it; the device's name is in the label's expanded detail
+   (Doug's design, 2026-11-30). */
+.msg-time-device {
+	display: inline-block;
+	margin-left: 4px;
+	vertical-align: -1px;
+	line-height: 0;
+}
+/* The device icon in exactly the time's color: its lines take the label's own color and
+   faintness, never a color of their own (plan 11.21, part 2, fix 5). */
+.msg-time-device svg {
+	color: inherit;
+	stroke: currentColor;
+}
+/* On the person's own posts, the edit pencil (invisible until the post is hovered) sits in the
+   post's upper right. The time and its device icon sit just left of it, so it never covers them
+   and pointing at them reaches them (plan 11.21, part 2, fixes 3 and 4). */
+.msg-time-user {
+	margin-right: 22px;
+} /* Copy-only text (the "User: " / "AI: " speaker prefixes): always in the DOM so every
    paste carries it, never visible, and — unlike .msg-time-detail — NEVER expanded by
    hover. */
 .msg-copy-only {

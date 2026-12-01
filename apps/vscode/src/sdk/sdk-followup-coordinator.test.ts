@@ -4,6 +4,7 @@ import { SdkFollowupCoordinator, type SdkFollowupCoordinatorOptions } from "./sd
 
 vi.mock("@/shared/services/Logger", () => ({
 	Logger: {
+		debug: vi.fn(),
 		error: vi.fn(),
 		log: vi.fn(),
 		warn: vi.fn(),
@@ -550,13 +551,28 @@ describe("SdkFollowupCoordinator", () => {
 			],
 			expect.anything(),
 		)
+		// Only an image came, so the model is told that, never "continue where you left off".
 		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledWith(
 			expect.anything(),
 			"resumed-session",
-			expect.stringContaining("[TASK RESUMPTION]"),
+			expect.stringContaining("[ATTACHMENTS ONLY] The user sent this with no text."),
 			["data:image/png;base64,abc"],
 			[],
 		)
+		const sent = options.sessions.fireAndForgetSend.mock.calls[0][2] as string
+		expect(sent).not.toContain("TASK RESUMPTION")
+	})
+
+	it("tells the model an image came with no text when it continues a live session", async () => {
+		const activeSession = makeActiveSession({ isRunning: false })
+		const task = makeTask("session-123")
+		const { coordinator, options } = makeCoordinator({ activeSession, task })
+
+		await coordinator.askResponse(undefined, ["data:image/png;base64,abc"], [])
+
+		const sent = options.sessions.fireAndForgetSend.mock.calls[0][2] as string
+		expect(sent).toContain("[ATTACHMENTS ONLY] The user sent this with no text.")
+		expect(sent).not.toContain("TASK RESUMPTION")
 	})
 
 	it("emits auth errors when resume fails because the cline provider is unauthenticated", async () => {

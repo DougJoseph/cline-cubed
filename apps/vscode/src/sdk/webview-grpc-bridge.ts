@@ -26,13 +26,17 @@ import type { SessionEventListener } from "./sdk-message-coordinator"
  * 4. Pushes state updates through the subscribeToState gRPC stream
  *    on significant events (turn complete, session ended)
  *
- * The bridge needs access to the controller's getStateToPostToWebview()
- * method to push state updates that include the current task's messages
- * and task history. Without this, state updates would have empty messages.
+ * The bridge needs the controller's coalescing postStateToWebview() to push
+ * state updates that include the current task's messages and task history.
+ * Without it, state updates would have empty messages.
  */
 export class WebviewGrpcBridge {
-	/** Function to get the full ExtensionState from the controller */
-	private getStateFn?: (sessionId?: string) => Promise<import("@shared/ExtensionMessage").ExtensionState>
+	/**
+	 * Cline Cubed: the controller's coalescing `postStateToWebview(sessionId)`. It shares the
+	 * debouncer every other whole-state post goes through, so the turn-end push made here and the
+	 * ones `SdkSessionEventCoordinator` makes for the same event become one send, not several.
+	 */
+	private postStateFn?: (sessionId?: string) => Promise<void>
 
 	constructor(_translatorState: MessageTranslatorState) {
 		// translatorState is kept as a constructor param for API compatibility
@@ -40,12 +44,12 @@ export class WebviewGrpcBridge {
 	}
 
 	/**
-	 * Set the function used to get ExtensionState for state updates.
+	 * Set the function used to push state updates.
 	 * This should be called after the controller is fully initialized,
-	 * passing `controller.getStateToPostToWebview.bind(controller)`.
+	 * passing `controller.postStateToWebview.bind(controller)`.
 	 */
-	setGetStateFn(fn: (sessionId?: string) => Promise<import("@shared/ExtensionMessage").ExtensionState>): void {
-		this.getStateFn = fn
+	setPostStateFn(fn: (sessionId?: string) => Promise<void>): void {
+		this.postStateFn = fn
 	}
 
 	/**
@@ -106,22 +110,14 @@ export class WebviewGrpcBridge {
 	 * Push a state update to the webview via the subscribeToState stream.
 	 * This is called on significant events (turn complete, session ended).
 	 *
-	 * Uses the controller's getStateToPostToWebview() when available,
-	 * which includes the current task's messages and task history.
-	 * Falls back to a minimal state update without task data.
+	 * Cline Cubed: goes through the controller's coalescing `postStateToWebview` when it is set, so
+	 * it never builds and sends a second whole state beside the coordinator's own post for the same
+	 * event. Falls back to a minimal state update without task data.
 	 */
 	private async pushStateUpdate(sessionId?: string): Promise<void> {
 		try {
-			if (this.getStateFn) {
-				// Use the controller's getStateToPostToWebview() which
-				// includes messages, currentTaskItem, and task history.
-				// Cline Cubed: built for — and delivered to — the event's own session.
-				const state = await this.getStateFn(sessionId)
-				await sendStateUpdate(
-					state,
-					sessionId,
-					(surfaceSessionId) => this.getStateFn?.(surfaceSessionId) as Promise<ExtensionState>,
-				)
+			if (this.postStateFn) {
+				await this.postStateFn(sessionId)
 			} else {
 				// Fallback: build a minimal state without task data
 				const { getStateToPostToWebview } = await import("@core/controller/state/getStateToPostToWebview")

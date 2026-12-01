@@ -10,6 +10,7 @@ import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkTaskHistory } from "./sdk-task-history"
 import { prepareTaskResumeStartInput } from "./sdk-task-resume"
+import { ATTACHMENTS_ONLY_PROMPT } from "./sdk-user-message-mapping"
 import type { SdkSessionHost } from "./session-host"
 import type { TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
@@ -25,6 +26,18 @@ type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
  * transcript by isSyntheticUserPrompt via the [TASK RESUMPTION] prefix.
  */
 const TASK_RESUMPTION_PROMPT = "[TASK RESUMPTION] Please continue where you left off."
+
+/**
+ * Cline Cubed: the prompt a follow-up starts its turn with: what was typed; or, when only images or
+ * files came with it, a note saying so; or, when nothing came at all (the Resume button), the
+ * resumption prompt.
+ */
+export function followUpPrompt(prompt?: string, images?: string[], files?: string[]): string {
+	if (prompt?.trim()) {
+		return prompt.trim()
+	}
+	return images?.length || files?.length ? ATTACHMENTS_ONLY_PROMPT : TASK_RESUMPTION_PROMPT
+}
 
 export interface SdkFollowupCoordinatorOptions {
 	stateManager: StateManager
@@ -206,7 +219,7 @@ export class SdkFollowupCoordinator {
 		// streaming state of whichever chat happens to be focused.
 		this.options.resetMessageTranslator(sessionId)
 
-		const effectivePrompt = prompt?.trim() || TASK_RESUMPTION_PROMPT
+		const effectivePrompt = followUpPrompt(prompt, images, files)
 		const resolvedPrompt = await this.options.resolveContextMentions(effectivePrompt)
 		this.options.sessions.fireAndForgetSend(sdkHost, sessionId, resolvedPrompt, images, files)
 	}
@@ -266,6 +279,9 @@ export class SdkFollowupCoordinator {
 	): Promise<void> {
 		const taskId = task.taskId
 		Logger.log(`[SdkController] Resuming session from task: ${taskId}`)
+		// Cline Cubed: the process the resumed chat now lives in, which its stored record is given at
+		// its first status write (plan 11.26, 11.27 item 5).
+		Logger.debug(`[session] ${taskId} resumed in process ${process.pid}; its stored record is given this process`)
 
 		// Cline Cubed: a NAMED-target resume is superseded only when ITS OWN proxy is replaced —
 		// the focused chat changing underneath is irrelevant to it. A target-less (legacy)
@@ -311,7 +327,7 @@ export class SdkFollowupCoordinator {
 				}
 			}
 
-			const effectivePrompt = prompt?.trim() || TASK_RESUMPTION_PROMPT
+			const effectivePrompt = followUpPrompt(prompt, images, files)
 			const resolvedPrompt = await this.options.resolveContextMentions(effectivePrompt)
 			if (superseded()) {
 				await this.endStartedResume(sdkHost, startResult.sessionId)

@@ -159,12 +159,19 @@ export class SdkSessionEventCoordinator {
 		// completed/awaiting_followup/error above; without posting here the webview would stay on
 		// the prior phase (footer stuck on the streaming/scroll state). The webview reducer gates
 		// turnState by seq, so an extra no-message post is safe. (V7: posted for THIS session.)
-		if (
-			result.messages.length > 0 ||
-			result.sessionEnded ||
-			result.turnComplete ||
-			event.type === "pending_prompt_submitted"
-		) {
+		//
+		// Cline Cubed: while a reply streams, an event whose messages are ALL still-streaming pieces
+		// (`partial === true`) posts nothing here. Stock Cline posted the chat's whole state after every
+		// piece, so a chat holding photos was rebuilt and sent (9 MB or more) dozens of times a second,
+		// back to back, because building it takes longer than the 50 ms debounce. Each piece already
+		// reaches the chat view through the partial-message stream (`SdkMessageCoordinator.appendAndEmit`
+		// above, which emits it to the listeners, and `WebviewGrpcBridge`, which sends it), so the
+		// whole-state push per piece carried nothing about the reply. The whole state is still posted at
+		// turn start and end, when any message in the event is not partial (a piece finishing), for a
+		// queued prompt, and when usage arrives (that post is made above, when the history row lands).
+		const onlyStreamingPieces = result.messages.length > 0 && result.messages.every((message) => message.partial === true)
+		const turnStateChanged = result.sessionEnded || result.turnComplete || event.type === "pending_prompt_submitted"
+		if (turnStateChanged || (result.messages.length > 0 && !onlyStreamingPieces)) {
 			this.options.postStateToWebview(sessionId).catch((err) => {
 				Logger.error("[SdkController] Failed to post state after event:", err)
 			})

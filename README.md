@@ -22,8 +22,8 @@ Want your chats and your files to stop fighting over the same editor space?
 Want to use affordable text-only models for Plan and Act, yet still paste an image
 and have your chat understand it? **Get Cline Cubed!**
 
-Want to keep a chat going from your phone via Remote Control — read along, send a message, approve
-a command — while it keeps running on your own machine? **Get Cline Cubed!**
+Want to keep a chat going from your phone via Remote Control — read along, send a message or an
+image, approve a command — while it keeps running on your own machine? **Get Cline Cubed!**
 
 If you love Cline but want more of it, get Cline Cubed.
 
@@ -67,8 +67,8 @@ receives raw image bytes.
 - **A suggested reply when the agent asks for your go** — the empty box offers a one-line "yes, …"
   reply; Tab puts it in the box, and nothing is sent on its own.
 - **Remote control from your phone** — share a chat, pair a phone or another browser with a QR
-  code, and read along, send messages, approve or deny commands, and change Auto-approve from
-  anywhere, through a relay you host yourself. The chat keeps running on your machine.
+  code, and read along, send messages and images, answer the model's questions with a tap, approve or deny commands, and change Auto-approve
+  from anywhere, through a relay you host yourself. The chat keeps running on your machine.
 - **Chats that keep their context** — compaction goes by the token count your model's server
   really reports, so it happens far less often and keeps far more; and with **Always Remembered
   Files**, the files your agent must never forget go with every request, where no compaction can
@@ -253,7 +253,8 @@ Keep a chat going when you step away from your desk. Your machine keeps running 
 phone, or any browser you pair, follows it and answers it through a small relay you host on your own
 web space.
 
-**Turn it on** with the smartphone icon in the composer's icon row, or type `/remote-control`. The
+**Turn it on** with the smartphone icon in the composer's icon row. Typing `/remote-control` in a chat
+shares that chat with your devices, or stops sharing it, and turns Remote Control on if it's off. The
 icon shows where things stand — Off, Connecting, Active, Failed — and opens the Remote Control UX, holding the
 relay's settings, your paired devices, and the switch.
 
@@ -278,7 +279,10 @@ is now a thin client: Cline Cubed keeps its chat display code up to date each ti
 most updates need no new `index.php`. **Keep the relay up to date automatically**, in the Remote
 Control UX, is on by default; with it off, Cline Cubed never sends code to your server. A relay
 installed before this version keeps working, and a popup asks once for a new `index.php` to be
-uploaded, after which updates reach it on their own.
+uploaded, after which updates reach it on their own. The relay's `index.php` in 4.1.33 is meant to be
+the last one you manually upload: it gives Cline Cubed what it needs to keep the relay current from then on. A
+relay still on the 4.1.32 `index.php` keeps working, and the relay notice box says once that a newer
+one is available and how to upload it.
 
 **Get installer covers updating.** When a relay is already installed at your Relay URL, the steps
 after **Get installer** start with how to update it: upload the new `index.php` over the old one, and
@@ -294,13 +298,27 @@ visible to your devices.
 **Pair a device.** **Pair a device** shows a QR code and a code. Scan the code with your phone, or
 open the relay's address and type it in. Each code works once, for ten minutes. A paired device
 stays paired for 30 days from its last use, and **Remove** in the Remote Control UX ends it at once.
+**Unpair every device**, in the devices popup, ends every pairing at once.
+
+**Replace the relay key**, under Relay settings, gives the relay a new key. The old key keeps working
+until the new one is confirmed, so a failed step never locks you out.
+
+**When the relay has a problem**, Cline Cubed asks the relay to check itself, and the Remote Control
+UX says what the check found, such as that the relay cannot write to its data folder.
 
 **On your phone**, the relay's own page lists your shared chats and opens each one with its messages
-in order. From there you can send a message, approve or deny a command that is waiting, switch
+in order. From there you can send a message, answer a question from the model by tapping one of its choices, approve or deny a command that is waiting, switch
 Auto-approve choices, rename the chat, watch its context fill up, and compact it when it is the chat
-open in VS Code. When the model asks for your go, the page's empty message box offers the suggested
-reply too: tap **Tab**, or press the Tab key on a desktop browser, to put it in the box. The page
-comes in light and dark, dark by default.
+open in VS Code. Each message shows the time it was sent; rest the pointer on it, or tap it, to see
+the full date with seconds. When the model asks for your go, the page's empty message box offers the suggested
+reply too: tap **Tab**, or press the Tab key on a desktop browser, to put it in the box. Tap **+**
+to add images, or paste or drop them; each one is shrunk to fit what your relay's server accepts.
+Tap the microphone to talk instead of type, in browsers that have speech recognition. The page comes
+in light and dark, dark by default.
+
+**Which device sent it.** In VS Code's chat, a message sent from a paired device shows a small icon
+of that device beside its time. Rest the pointer on the time or the icon to see the full date and
+time and the device's name. A message typed in VS Code shows none.
 
 ## Chats that keep their context
 

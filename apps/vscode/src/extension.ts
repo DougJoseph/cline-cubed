@@ -36,14 +36,23 @@ import { explainWithCline } from "./core/controller/commands/explainWithCline"
 import { fixWithCline } from "./core/controller/commands/fixWithCline"
 import { improveWithCline } from "./core/controller/commands/improveWithCline"
 import { resolveModelInfo } from "./core/controller/models/resolveModelInfo"
+import {
+	REMOTE_AUTO_APPROVE_ACTIONS,
+	readModeAndProvider,
+	readRemoteAutoApprove,
+	withRemoteAutoApproveChange,
+} from "./core/controller/remoteControl/remoteChatSettings"
 import { remoteControlManager } from "./core/controller/remoteControl/remoteControlManager"
+import { windowIdFrom } from "./core/controller/remoteControl/windowId"
 import { hasWhatsNewNotes } from "./core/controller/state/getStateToPostToWebview"
 import { updateAutoApprovalSettings } from "./core/controller/state/updateAutoApprovalSettings"
 import { askResponse } from "./core/controller/task/askResponse"
 import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
 import { sendShowWebviewEvent } from "./core/controller/ui/subscribeToShowWebview"
 import { HookDiscoveryCache } from "./core/hooks/HookDiscoveryCache"
+import { HookProcessRegistry } from "./core/hooks/HookProcessRegistry"
 import { getDocumentsPath } from "./core/storage/documents-path"
+import { StateManager } from "./core/storage/StateManager"
 import {
 	cleanupMcpMarketplaceCatalogFromGlobalState,
 	cleanupOldApiKey,
@@ -66,7 +75,7 @@ import {
 import { findMatchingNotebookCell, getContextForCommand, showWebview } from "./hosts/vscode/commandUtils"
 import { abortCommitGeneration, generateCommitMsg } from "./hosts/vscode/commit-message-generator"
 import { setFilesColumnStore } from "./hosts/vscode/editorGroups"
-import { registerClineOutputChannel } from "./hosts/vscode/hostbridge/env/debugLog"
+import { disposeClineOutputChannel, registerClineOutputChannel } from "./hosts/vscode/hostbridge/env/debugLog"
 import { recordLifecycleEvent } from "./hosts/vscode/lifecycle-table"
 import {
 	disposeVscodeCommentReviewController,
@@ -80,14 +89,12 @@ import { exportVSCodeStorageToSharedFiles } from "./hosts/vscode/vscode-to-file-
 import { ExtensionRegistryInfo } from "./registry"
 import { AuthService, LogoutReason } from "./sdk/auth-service"
 import { runLegacyGlobalFolderCarryOver } from "./sdk/legacy-global-folder-carryover"
+import { imageLimitsFromSettings } from "./sdk/sdk-session-config-builder"
 import { telemetryService } from "./services/telemetry"
 import type { RolloutBundleActivation } from "./services/telemetry/rollout-metadata"
 import { LG_TASK_URI_PATH, SharedUriHandler, TASK_URI_PATH } from "./services/uri/SharedUriHandler"
 import { ShowMessageType } from "./shared/proto/host/window"
 import { fileExistsAtPath } from "./utils/fs"
-
-/** The auto-approve choices a paired device may change: the ones VS Code's own Auto-approve bar shows. */
-const REMOTE_AUTO_APPROVE_ACTIONS = ["readFiles", "editFiles", "executeSafeCommands", "useBrowser", "useMcp"] as const
 
 export async function reportRolloutActivation(input: RolloutBundleActivation): Promise<void> {
 	await telemetryService.captureRolloutBundleActivated(input)
@@ -114,6 +121,16 @@ export async function activate(context: vscode.ExtensionContext) {
 	const storageContext = createStorageContext({ workspacePath })
 	await exportVSCodeStorageToSharedFiles(context, storageContext)
 
+	// Cline Cubed: this window's ID on the relay. VS Code's own session ID changes on every reload, so the
+	// ID is made once and kept in workspaceState; a reloaded window then still owns the chats it claimed.
+	const WINDOW_ID_KEY = "clineCubedRelayWindowId"
+	remoteControlManager.setWindowId(
+		windowIdFrom({
+			get: () => context.workspaceState.get<string>(WINDOW_ID_KEY),
+			set: (id) => void context.workspaceState.update(WINDOW_ID_KEY, id),
+		}),
+	)
+
 	// 4. Register services and perform common initialization
 	// IMPORTANT: Must be done after host provider is setup and migrations are complete
 	const webview = (await initialize(storageContext)) as VscodeWebviewProvider
@@ -127,10 +144,15 @@ export async function activate(context: vscode.ExtensionContext) {
 	// buttons send it, a rename as VS Code's own rename.
 	remoteControlManager.setChatAccess({
 		view: (chatId) => webview.controller.getRemoteChatView(chatId),
-		send: async (chatId, text) => {
+		// Images arrive as data URLs, as a pasted image does, so Image Mode, the image bridge and Settings'
+		// image limits apply to them unchanged.
+		send: async (chatId, text, images, fromDevice) => {
+			if (fromDevice) {
+				webview.controller.noteNextMessageFrom(chatId, fromDevice, text)
+			}
 			await askResponse(
 				webview.controller,
-				AskResponseRequest.create({ sessionId: chatId, responseType: "messageResponse", text }),
+				AskResponseRequest.create({ sessionId: chatId, responseType: "messageResponse", text, images }),
 			)
 		},
 		// The manager has already checked that this exact request is the one still waiting.
@@ -141,12 +163,12 @@ export async function activate(context: vscode.ExtensionContext) {
 			)
 		},
 		rename: (chatId, name) => webview.controller.setTaskTitle(chatId, name),
+		notice: (chatId, text) => webview.controller.addChatNotice(chatId, text),
+		imageLimits: async () => imageLimitsFromSettings(webview.controller.stateManager),
 		contextLimits: async () => {
 			// The model in use for the current mode, resolved the way VS Code's chat header resolves it.
-			const state = await webview.controller.getStateToPostToWebview()
-			const mode = state.mode === "plan" ? "plan" : "act"
-			const providerId =
-				(mode === "plan" ? state.apiConfiguration?.planModeApiProvider : state.apiConfiguration?.actModeApiProvider) ?? ""
+			// Cline Cubed: read from the state manager, never from the whole state (see remoteChatSettings.ts).
+			const { mode, providerId } = readModeAndProvider(webview.controller.stateManager)
 			const resolved = await resolveModelInfo(webview.controller, ResolveModelInfoRequest.create({ providerId, mode }))
 			const window = Number(resolved.modelInfo?.contextWindow ?? 0)
 			return { window, compactAt: window > 0 ? (resolveCompactionTriggerTokens({ contextWindow: window }) ?? 0) : 0 }
@@ -166,23 +188,18 @@ export async function activate(context: vscode.ExtensionContext) {
 			return ""
 		},
 		getAutoApprove: async () => {
-			const actions = (await webview.controller.getStateToPostToWebview()).autoApprovalSettings.actions
-			return Object.fromEntries(REMOTE_AUTO_APPROVE_ACTIONS.map((action) => [action, Boolean(actions[action])]))
+			// Cline Cubed: the 500 ms pump asks this; read the setting itself, never the whole state.
+			return readRemoteAutoApprove(webview.controller.stateManager)
 		},
 		setAutoApprove: async (action, enabled) => {
 			if (!(REMOTE_AUTO_APPROVE_ACTIONS as readonly string[]).includes(action)) {
 				return
 			}
-			const current = (await webview.controller.getStateToPostToWebview()).autoApprovalSettings
 			// The same handler VS Code's own Auto-approve bar reaches; the whole settings object is sent
 			// so no other choice is reset by the change.
 			await updateAutoApprovalSettings(
 				webview.controller,
-				AutoApprovalSettingsRequest.create({
-					version: (current.version ?? 1) + 1,
-					enableNotifications: current.enableNotifications,
-					actions: { ...current.actions, [action]: enabled },
-				}),
+				AutoApprovalSettingsRequest.create(withRemoteAutoApproveChange(webview.controller.stateManager, action, enabled)),
 			)
 		},
 		// The same switch VS Code's chat box reads; on unless it was turned off.
@@ -1037,6 +1054,37 @@ async function getBinaryLocation(name: string): Promise<string> {
 // This method is called when your extension is deactivated
 export async function deactivate() {
 	recordLifecycleEvent("extension.deactivate", {})
+	try {
+		// Cline Cubed: VS Code ends the extension host shortly after a window reload, whether
+		// shutdown has finished or not, so the two steps that must not be lost run first and
+		// together: saving the state that is still waiting to be written, and ending the hook
+		// child processes. A failure in one does not stop the other, or the steps after them.
+		// `tearDown` flushes again at its end, for a change a chat makes while it closes.
+		// Each step is timed on its own, and each is logged once both have finished: a line with
+		// how long it took, or the failure.
+		const timeStep = async (step: () => Promise<void>): Promise<number> => {
+			const startedAt = Date.now()
+			await step()
+			return Date.now() - startedAt
+		}
+		const [flushResult, hooksResult] = await Promise.allSettled([
+			timeStep(() => StateManager.get().flushPendingState()),
+			timeStep(() => HookProcessRegistry.terminateAll()),
+		])
+		if (flushResult.status === "fulfilled") {
+			Logger.info(`[shutdown] pending state saved (${flushResult.value} ms)`)
+		} else {
+			Logger.error("[Cline Cubed] Failed to flush pending state at the start of shutdown:", flushResult.reason)
+		}
+		if (hooksResult.status === "fulfilled") {
+			Logger.info(`[shutdown] hook processes ended (${hooksResult.value} ms)`)
+		} else {
+			Logger.error("[Cline Cubed] Failed to end hook processes at the start of shutdown:", hooksResult.reason)
+		}
+	} catch (error) {
+		// `StateManager.get()` or `terminateAll()` can throw before returning a promise.
+		Logger.error("[Cline Cubed] Could not start the first shutdown steps:", error)
+	}
 	// Dispose Non-VSCode-specific services
 	try {
 		// Stops the remote-control transport this process opened. The stored choice is left alone on
@@ -1044,8 +1092,19 @@ export async function deactivate() {
 		await remoteControlManager.dispose()
 		await tearDown()
 	} finally {
-		// VSCode-specific services
-		disposeVscodeCommentReviewController()
+		try {
+			// VSCode-specific services
+			disposeVscodeCommentReviewController()
+		} finally {
+			// Cline Cubed: the last step of shutdown, and it runs even when a step above throws.
+			// The output channel is not in `context.subscriptions` (see `registerClineOutputChannel`),
+			// so it stays open until here and every line of the shutdown above is written. One last
+			// line says shutdown finished, Logger is told to send nothing more, and then the channel
+			// is closed, so nothing logged afterward reaches a closed channel.
+			Logger.info("[lifecycle] Cline Cubed has shut down")
+			Logger.setShutdownComplete()
+			disposeClineOutputChannel()
+		}
 	}
 }
 

@@ -303,3 +303,47 @@ describe("resolveWorkspaceManagerPaths", () => {
 		expect(resolveWorkspaceManagerPaths([], "  ")).toEqual([])
 	})
 })
+
+describe("a Settings change reaching the focused chat", () => {
+	// The key a session built with Max Output Tokens 4321 and nothing else records.
+	const BUILT_WITH_MAX_TOKENS = JSON.stringify([["maxTokens", 4321]])
+
+	function makeController() {
+		return {
+			scheduleProviderConfigStatePost: vi.fn(),
+			isSelectionForActiveModeProvider: () => true,
+			rebuildActiveSessionFromSettings: vi.fn(),
+			sessions: {
+				getActiveSession: () => ({ sessionId: "chat-1", builtModelSettings: BUILT_WITH_MAX_TOKENS }),
+				updateActiveSessionModel: vi.fn().mockResolvedValue(true),
+			},
+		}
+	}
+
+	const selectionChange = (modelId: string, overrides: Record<string, unknown>) => ({
+		kind: "selection",
+		providerId: "openai",
+		mode: "act",
+		selection: { providerId: "openai", modelId, overrides, modelInfo: {} },
+	})
+
+	it("rebuilds the chat's session when a temperature is added to the model it runs", () => {
+		const controller = makeController()
+		SdkController.prototype["handleProviderConfigChange"].call(
+			controller as never,
+			selectionChange("model-a", { maxTokens: 4321, temperature: 0.3 }) as never,
+		)
+		expect(controller.rebuildActiveSessionFromSettings).toHaveBeenCalledOnce()
+		expect(controller.sessions.updateActiveSessionModel).not.toHaveBeenCalled()
+	})
+
+	it("swaps the model in place when only the model id changes", () => {
+		const controller = makeController()
+		SdkController.prototype["handleProviderConfigChange"].call(
+			controller as never,
+			selectionChange("model-b", { maxTokens: 4321 }) as never,
+		)
+		expect(controller.rebuildActiveSessionFromSettings).not.toHaveBeenCalled()
+		expect(controller.sessions.updateActiveSessionModel).toHaveBeenCalledWith("model-b")
+	})
+})

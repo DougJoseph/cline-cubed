@@ -1,5 +1,120 @@
 # Changelog
 
+## [4.1.33]
+
+### Added
+
+#### New enhancements for Remote Control
+
+- **Images from your phone.** The Remote Control page's message box has a **+** button for images.
+  Images you choose, paste or drop show as thumbnails and go to the chat with your message. They follow
+  the image settings in Settings, as a pasted image in VS Code does. Each image is shrunk to fit what
+  the relay's server accepts. If the server still refuses one, it is sent once more at half the size.
+  A message that cannot be sent comes back to the box with its text and images, and a line saying why.
+  Images work with every installed relay, with no new `index.php` needed.
+- **Talk to text on the Remote Control page.** A microphone button types what you say, in browsers
+  that have speech recognition. If no words are detected after ten seconds, it stops with a note.
+- **Ability to remotely roll the relay's auth key**, with **Replace the relay key** under Relay
+  settings in the Remote Control popover. After you confirm, Cline Cubed stores a new key and the
+  relay puts it in force. The old key keeps working until the new
+  one is confirmed, so a failed step never locks you out.
+- **Unpair one device or all at once**, in the Remote Control popover's devices popup. Each device has
+  its own **Remove** button; **Unpair every device** unpairs them all. After you confirm, every
+  paired device is unpaired, and each one has to pair again to use the relay. The popup shows the
+  result where you pressed the button.
+- **One last manual update for the relay.** Our goal in the last update was a thin-client relay for
+  Remote Control that never needs manual updating. However, we discovered that it should have been
+  made thinner, in a few important ways. Our apologies. The relay's `index.php` in this version gives
+  Cline Cubed what it needs to keep the relay current without another manual update: what its server
+  allows, a store for files, the chat page's own files and response headers, settings and stores Cline
+  Cubed can define within fixed limits, which device sent each message, what each paired device may
+  do, a limit on wrong pairing codes, a self-check, and fewer writes to its disk. Rolling the relay's auth key and unpairing every device need this
+  `index.php`; on an older one, the popover says so and names the upload.
+- **About on the Remote Control page says when its chat display code was last updated,** in your
+  device's time zone, whenever Cline Cubed has sent it.
+- **See a chat's whole name on the Remote Control page.** Tap the name at the top of a chat to see it
+  in full, with its folder and a **Rename Chat** button.
+- **Rename a chat from the list of shared chats** with the ✎ beside it.
+- **The Remote Control page shows when each message was sent.** Each message shows its time; rest the
+  pointer on it, or tap it on a phone, to see the full date with seconds.
+- **VS Code's chat shows which device sent each Remote Control message.** A small icon beside the
+  message's time shows the device; rest the pointer on the time or the icon to see the full date and
+  time and the device's name.
+- **A relay with a problem is asked to check itself.** When the relay fails or reports a problem, the
+  Remote Control popover says what the relay's own check found, such as that it cannot write to its
+  data folder.
+- **Answer the model's questions with a tap on the Remote Control page.** When the model asks a
+  question with choices, the page shows each choice as a button. A tap answers, as it does in VS Code.
+- **The Remote Control page now supports the model's replies in Plan mode.** In the earlier debut of
+  Remote Control, this aspect was not yet built.
+
+### Changed
+
+#### Changes to Remote Control
+
+- **Cline Cubed tells you when a newer index.php is available.** A relay still on the 4.1.32
+  index.php keeps working, and the relay notice box says once that a newer one is available, what it
+  adds, and how to upload it.
+- **The Remote Control page's composer** has its buttons (**+**, **Tab**, the microphone and **Send**)
+  in one round style along the bottom of the message box, and the box grows with its text.
+- **Cline Cubed notices a new index.php within seconds of its upload.** While the notice asking for
+  it stands, Cline Cubed checks the relay every few seconds, so the notice goes away and the new
+  abilities can be used without turning Remote Control off and on.
+- **Several images in one message show as how many,** such as "[3 images]", on the Remote Control
+  page.
+- **Copy the pairing code** with the button beside it in the pairing popover.
+- **`/remote-control` shares this chat with your devices, or stops sharing it,** as in Claude. Sharing
+  turns Remote Control on if it's off. With no relay set up, it opens Relay settings. To turn Remote
+  Control off, use the switch in the Remote Control popover.
+- On Remote Control page, menu choice renamed from "Rename" to "Rename Chat."
+- **Remote Control now is more efficient: less traffic noise, less wasted bandwidth.** While no chat
+  is shared, it checks the relay every 30 seconds. The base sends the Remote Control page only what
+  the page shows, and a growing reply as just its new text. The page stops checking while its tab is
+  hidden.
+- **An open Remote Control page picks up new code on its own.** When Cline Cubed sends the page newer
+  code, a page left open reloads itself once to use it.
+
+#### Chat
+
+- **Informational lines in the chat are quiet gray text, not red,** such as how many always-remembered
+  files go to a remote model, and how many images were sent as descriptions.
+
+### Fixed
+
+#### Fixes for Remote Control
+
+- **Only the window that holds a shared chat answers it.** After an update, a VS Code window that had
+  been running Remote Control could keep answering the phone, unseen, beside the window in use.
+- **Remote Control shows the right relay after its settings change while it is still connecting.**
+  Before, it could say it was connected to the relay it had just been moved off.
+- **The relay notice box no longer reopens every time the relay reconnects.** It opens again only
+  when the notice itself changes. Clicking in the box no longer closes the Remote Control popover.
+- **The Remote Control page no longer zooms in on an iPhone** when you type in it.
+- **The pairing popover no longer runs off the bottom of the window** when no device is paired.
+- **The Remote Control page is no longer shown from an old copy** after a new index.php is uploaded.
+- **A renamed chat shows its new name on the Remote Control page,** whether you renamed it in VS Code,
+  from the page's menu, or from the list. Before, a chat open in VS Code showed under its first message.
+- **VS Code no longer refreshes the chat panel over and over while Remote Control is on.**
+- **A Remote Control page left open keeps up after its chat is unshared and shared again, or after
+  VS Code reloads.** Before, it showed nothing new until the page was reloaded.
+- **A chat shared with `/remote-control` opens on the Remote Control page at once.** Before, opening
+  it in the first moments after said it was no longer shared.
+
+#### Chat and Settings
+
+- **An image sent with no text is passed to the model as an image with no text.** Before, the model
+  was erroneously told to "resume."
+- **A renaming bug was fixed.** In certain instances a rename could be overwritten with the old name.
+- **A chat keeps its messages in order after you switch the model, the provider, or Plan and Act.**
+  Before, it could show them out of order until the window was reloaded.
+- **A change to Temperature, Max Output Tokens or Context Window Size in Settings applies to a chat
+  that's already open.** Before, only chats started afterwards used it.
+- **A chat continued after VS Code reloads keeps its Completed cards.** Before, each reply in such a
+  chat marked it as failed, and the next reload showed its replies without them.
+- **A streaming reply no longer slows VS Code in a chat with images.** Before, VS Code sent the chat's
+  whole state to its panel for every piece of the reply.
+- **With debug logging on, reloading the window no longer leaves Cline Cubed's old process running.**
+
 ## [4.1.32]
 
 ### Added

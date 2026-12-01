@@ -4,6 +4,8 @@ import React, { useMemo } from "react"
 import ChatTextArea from "@/components/chat/ChatTextArea"
 import QuotedMessagePreview from "@/components/chat/QuotedMessagePreview"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { UiServiceClient } from "@/services/grpc-client"
+import { BUTTON_CONFIGS, getButtonConfigFromState } from "../../shared/buttonConfig"
 import { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 
 interface InputSectionProps {
@@ -44,7 +46,28 @@ export const InputSection: React.FC<InputSectionProps> = ({
 	} = chatState
 
 	const { isAtBottom, scrollToBottomAuto } = scrollBehavior
-	const { turnState, clineMessages, consentSuggestion, consentSuggestionEnabled } = useExtensionState()
+	const { turnState, clineMessages, consentSuggestion, consentSuggestionEnabled, mode, currentTaskItem } = useExtensionState()
+
+	/**
+	 * Cline Cubed: Send or Enter was pressed and refused. Tells the extension's debug log why: the
+	 * button set that locked it, the turn state this panel holds and its last message (plan 11.27, item 3).
+	 */
+	const reportSendRefused = () => {
+		const config = getButtonConfigFromState(clineMessages, turnState, mode)
+		const configName = Object.entries(BUTTON_CONFIGS).find(([, candidate]) => candidate === config)?.[0] ?? "(unnamed)"
+		const last = clineMessages[clineMessages.length - 1]
+		const detail = {
+			chat: currentTaskItem?.id ?? "(none)",
+			mode,
+			buttonSet: configName,
+			sendingDisabled,
+			allowQueuedSubmit,
+			turnState: turnState ? { phase: turnState.phase, anchorTs: turnState.anchorTs, seq: turnState.seq } : "(none)",
+			lastMessage: last ? { type: last.type, say: last.say, ask: last.ask, partial: !!last.partial } : "(none)",
+			messages: clineMessages.length,
+		}
+		UiServiceClient.logPanelDebug({ value: `Send refused ${JSON.stringify(detail)}` }).catch(() => {})
+	}
 
 	// Cline Cubed: THIS chat's previous prompts for up-arrow history cycling, newest first —
 	// derived from the surface's own transcript, so it is per chat by construction and works
@@ -100,6 +123,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 				}}
 				onSelectFilesAndImages={selectFilesAndImages}
 				onSend={() => messageHandlers.handleSendMessage(inputValue, selectedImages, selectedFiles)}
+				onSendRefused={reportSendRefused}
 				placeholderText={placeholderText}
 				promptHistory={promptHistory}
 				ref={textAreaRef}

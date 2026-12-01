@@ -87,6 +87,12 @@ export interface ActiveSession {
 	sessionId: string
 	/** The config used to start the active session. */
 	startConfig?: Pick<CoreSessionConfig, "providerId" | "modelId">
+	/**
+	 * Cline Cubed: the model settings (temperature, max output, context window and the rest stored
+	 * with the selection) the session was built with, as a key. A Settings change that differs from
+	 * it rebuilds the session; one that changes only the model id swaps the model in place.
+	 */
+	builtModelSettings?: string
 	/** The runtime host instance managing this session (VscodeSessionHost) */
 	sdkHost: SdkSessionHost
 	/** Unsubscribe function for session events */

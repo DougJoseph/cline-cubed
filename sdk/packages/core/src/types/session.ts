@@ -116,6 +116,16 @@ export interface PersistedSessionUpdateInput {
 	conversationId?: string | null;
 	setRunning?: boolean;
 	/**
+	 * LOCAL PATCH (2026-11-30): the process the session now runs in.
+	 *
+	 * A session's process number was written only when the session was created. A session resumed
+	 * in a later process (after the editor reloaded) kept the old, ended process's number, and the
+	 * dead-process cleanup (`reconcileDeadSessions`) then marked the live session failed at the end
+	 * of each of its turns. A status write for a session that is running or idle sets this to the
+	 * writing process, so the record names the process the session lives in.
+	 */
+	pid?: number;
+	/**
 	 * LOCAL PATCH (2026-09-02): do not stamp `updatedAt` for this write.
 	 *
 	 * `updatedAt` is what a session list is ordered by, so it means "when this session was last

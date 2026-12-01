@@ -47,6 +47,14 @@ export function extractSdkUserText(message: SdkUserMessage): string {
  * in the visible transcript, so ordinal mapping between the two must skip
  * them or every later user message maps one slot too early.
  */
+/**
+ * Cline Cubed: sent when a message carries images or files and no text. A turn cannot start without
+ * a prompt, and the Resume button's "[TASK RESUMPTION] Please continue where you left off." told the
+ * model to carry on rather than look at what was sent. Hidden from the transcript like the resumption
+ * prompt, so the message shows as its attachments alone.
+ */
+export const ATTACHMENTS_ONLY_PROMPT = "[ATTACHMENTS ONLY] The user sent this with no text."
+
 export function isSyntheticUserPrompt(text: string): boolean {
 	// Persisted prompts are wrapped by formatModePrompt as
 	// <user_input mode="...">...</user_input>; strip that before matching. A
@@ -57,6 +65,7 @@ export function isSyntheticUserPrompt(text: string): boolean {
 	const normalized = stripModeNotices(normalizeUserInput(text))
 	return (
 		normalized.startsWith("[TASK RESUMPTION]") ||
+		normalized.startsWith("[ATTACHMENTS ONLY]") ||
 		normalized === ACT_MODE_CONTINUATION_PROMPT ||
 		// Hook-injected context is model-facing only; the runtime stamps these
 		// messages displayRole "system", and this text guard keeps transcripts

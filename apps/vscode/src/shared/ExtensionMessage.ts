@@ -78,7 +78,7 @@ export interface RemoteControlSnapshot {
 	relayNotice: string
 	/** A relay notice waiting to be shown as a popup, titled "Cline Cubed - Remote Control Relay - …"; empty when none waits. */
 	relayNoticePopupTitle: string
-	/** update-needed | behind | update-failed; empty with no notice. */
+	/** update-needed | behind | update-failed | newer-base; empty with no notice. */
 	relayNoticeKind: string
 	/** The Cline Cubed version that wrote the relay's index.php; empty until known. */
 	relayInstalledVersion: string
@@ -86,6 +86,8 @@ export interface RemoteControlSnapshot {
 	relayDisplayVersion: string
 	/** sent (auto-updated by Cline Cubed) | built-in (from the installed base); empty until known. */
 	relayDisplaySource: string
+	/** What the relay's own self-check found, in plain words; empty when there is nothing to say. */
+	relayCheck: string
 }
 
 /** Cline Cubed: where the user installed their relay. The credential itself is never included — the
@@ -333,6 +335,11 @@ export interface ClineMessage {
 	 * unstamped (classic/legacy or history-loaded messages).
 	 */
 	createdAt?: number
+	/**
+	 * Cline Cubed: the paired device a Remote Control message was sent from, by the name the device
+	 * gave when it paired; absent for a message typed in VS Code. Saved with the chat, as `createdAt` is.
+	 */
+	sentFrom?: string
 	conversationHistoryIndex?: number
 	conversationHistoryDeletedRange?: [number, number] // for when conversation history is truncated for API requests
 	modelInfo?: ClineMessageModelInfo
@@ -397,6 +404,7 @@ export type ClineSay =
 	| "conditional_rules_applied"
 	| "compaction" // context compaction progress/result divider
 	| "consent_suggestion" // Cline Cubed: a suggested consent reply for the chat input; never shown as a row
+	| "notice" // Cline Cubed: a quiet informational line, drawn in faint gray; never an alarm
 
 export interface ClineSayTool {
 	tool:

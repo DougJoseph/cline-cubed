@@ -233,6 +233,10 @@ export class UnifiedSessionPersistenceService {
 				return this.adapter.updateSession({
 					sessionId,
 					status,
+					// LOCAL PATCH (2026-11-30): a session that is running or idle lives in this
+					// process; record it, so a session resumed after a reload is not taken for one
+					// whose process died. See `pid` in types/session.ts.
+					...(isNonTerminalSessionStatus(status) ? { pid: process.pid } : {}),
 					endedAt: endedAt ?? null,
 					exitCode: isNonTerminalSessionStatus(status)
 						? null
@@ -536,6 +540,28 @@ export class UnifiedSessionPersistenceService {
 				expectedStatusLock: latest.statusLock,
 			});
 			if (!changed.updated) continue;
+			// LOCAL PATCH (2026-11-30): tell the host, when it listens, that a session was marked
+			// failed here, so a live chat failed by mistake shows in its debug log. The host sets
+			// `globalThis.__clineCubedSessionMarkedFailed`; nothing is called when it has not.
+			try {
+				(
+					globalThis as {
+						__clineCubedSessionMarkedFailed?: (info: {
+							sessionId: string;
+							pid: number;
+							previousStatus: string;
+							at: string;
+						}) => void;
+					}
+				).__clineCubedSessionMarkedFailed?.({
+					sessionId: latest.sessionId,
+					pid: latest.pid,
+					previousStatus: latest.status,
+					at: detectedAt,
+				});
+			} catch {
+				// a listener's fault never stops the cleanup
+			}
 
 			await this.teamChildren.applyStatusToRunningChildSessions(
 				latest.sessionId,

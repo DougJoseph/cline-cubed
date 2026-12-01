@@ -68,25 +68,29 @@ describe("createEndpointLocalCheck", () => {
 	})
 })
 
-describe("the remote-endpoint warning in an open chat", () => {
-	it("appears after the chat moves to a remote address, and clears after a move back", async () => {
+describe("the remote-endpoint notice in an open chat", () => {
+	it("appears after the chat moves to a remote address, and clears after a move back, as a quiet notice", async () => {
 		const file = join(dir, "contract.md")
 		writeFileSync(file, "# Contract\nRule.\n")
 		entries.value = [file]
 		let local = true
 		const emitWarning = vi.fn()
+		const emitNotice = vi.fn()
 		const extension = createAlwaysRememberedFilesExtension({
 			cwd: dir,
 			isEndpointLocal: async () => local,
 			emitWarning,
+			emitNotice,
 		})
 		let content: () => Promise<string> = async () => ""
 		await extension.setup?.(
 			{ registerRule: (rule: { content: () => Promise<string> }) => (content = rule.content) } as never,
 			{ session: { sessionId: "chat-1" } } as never,
 		)
+		// Information, not a problem: it goes out as a notice, never as a warning (which is drawn red).
 		const remoteWarnings = () =>
-			emitWarning.mock.calls.filter(([text]) => String(text).includes("remote model endpoint")).length
+			emitNotice.mock.calls.filter(([text]) => String(text).includes("remote model endpoint")).length
+		const sentAsWarning = () => emitWarning.mock.calls.some(([text]) => String(text).includes("remote model endpoint"))
 
 		await content()
 		expect(remoteWarnings()).toBe(0)
@@ -101,5 +105,6 @@ describe("the remote-endpoint warning in an open chat", () => {
 		local = false
 		await content()
 		expect(remoteWarnings()).toBe(2)
+		expect(sentAsWarning()).toBe(false)
 	})
 })

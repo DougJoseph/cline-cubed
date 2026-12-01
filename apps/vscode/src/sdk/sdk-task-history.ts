@@ -21,6 +21,7 @@ import {
 import type { MessageIdMinter } from "./message-id-minter"
 import { sdkMessagesToClineMessages } from "./message-translator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { applyStoredSentFrom, SENT_FROM_DEVICES_KEY, type SentFromEntry, withSentFromEntry } from "./sent-from-devices"
 import type { VscodeSessionHost } from "./vscode-session-host"
 
 export interface TaskUsage {
@@ -495,6 +496,8 @@ export class SdkTaskHistory {
 		if (sdkRecord && legacyTask) {
 			return mergeLegacyUiMessagesWithResumedSdkMessages(readUiMessages(taskId, legacyTask.dataDir), clineMessages)
 		}
+		// Cline Cubed: each message a paired device sent gets its device back (Remote Control).
+		applyStoredSentFrom(clineMessages, sdkRecord?.metadata?.[SENT_FROM_DEVICES_KEY])
 		// Cline Cubed: a reopened chat gets back the consent reply it was last suggesting.
 		return appendStoredConsentSuggestion(clineMessages, taskId)
 	}
@@ -637,6 +640,37 @@ export class SdkTaskHistory {
 	 *
 	 * A blank title CLEARS the key, which restores the first prompt as the displayed name.
 	 */
+	/**
+	 * Cline Cubed: keeps, in the chat's stored record, that a message with this text arriving now was
+	 * sent from this paired device, so the device comes back when the chat is reloaded
+	 * (`sent-from-devices.ts`). Like a rename, it is not use of the chat, so the chat's date is kept,
+	 * and a write that does not land is tried again a few times and then reported.
+	 */
+	async rememberSentFrom(sessionId: string, entry: SentFromEntry): Promise<void> {
+		await this.withHistoryHost(async (host) => {
+			for (let attempt = 0; attempt < RENAME_WRITE_ATTEMPTS; attempt++) {
+				const existing = await host.get(sessionId)
+				if (!existing) {
+					// UNGATED: a device was to be kept for a chat that is not there.
+					Logger.warn(`[SdkTaskHistory] Cannot keep a message's device, session not found: ${sessionId}`)
+					return
+				}
+				const result = await host.update(sessionId, {
+					metadata: { [SENT_FROM_DEVICES_KEY]: withSentFromEntry(existing.metadata?.[SENT_FROM_DEVICES_KEY], entry) },
+					preserveUpdatedAt: true,
+				})
+				if (result.updated) {
+					return
+				}
+				await new Promise((resolve) => setTimeout(resolve, RENAME_WRITE_RETRY_DELAY_MS))
+			}
+			// UNGATED: the device will be missing from this message after a reload.
+			Logger.warn(
+				`[SdkTaskHistory] A message's device was not kept for ${sessionId} after ${RENAME_WRITE_ATTEMPTS} attempts — it will not show after a reload`,
+			)
+		})
+	}
+
 	async setTaskTitle(sessionId: string, title: string): Promise<void> {
 		const trimmed = title.trim()
 		await this.withHistoryHost(async (host) => {

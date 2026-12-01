@@ -136,10 +136,13 @@ export class SdkModeCoordinator {
 	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
 		const currentMode = this.options.stateManager.getGlobalSettingsKey("mode")
 		if (currentMode === modeToSwitchTo) {
+			Logger.debug(`[mode] switch to ${modeToSwitchTo} ignored: already in ${currentMode}`)
 			return false
 		}
 
 		const activeSession = this.options.sessions.getActiveSession()
+		// Cline Cubed: every switch, for the debug log (plan 11.27, item 1).
+		const typed = !!(chatContent?.message?.trim() || chatContent?.images?.length || chatContent?.files?.length)
 		if (activeSession) {
 			// awaiting_followup is also used for non-plan turns, so it is not
 			// sufficient evidence that the user has a plan to approve. Require the
@@ -174,10 +177,16 @@ export class SdkModeCoordinator {
 				userImages: autoContinue ? userImages : undefined,
 				userFiles: autoContinue ? userFiles : undefined,
 			})
+			Logger.debug(
+				`[mode] switch ${currentMode} -> ${modeToSwitchTo}: chat ${activeSession.sessionId}, live session yes, path: session rebuilt${autoContinue ? " and continued" : ""}, typed text ${typed ? (continuationSent && hasUserContent ? "taken" : "left in the box") : "none"}`,
+			)
 			// True tells the webview the composer content was consumed, so it clears it.
 			return continuationSent && hasUserContent
 		}
 
+		Logger.debug(
+			`[mode] switch ${currentMode} -> ${modeToSwitchTo}: chat ${this.options.getTask()?.taskId ?? "(none)"}, live session no, path: mode changed only, typed text ${typed ? "left in the box" : "none"}`,
+		)
 		this.options.stateManager.setGlobalState("mode", modeToSwitchTo)
 		await this.options.postStateToWebview()
 		return false

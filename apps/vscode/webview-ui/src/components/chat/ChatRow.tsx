@@ -55,6 +55,7 @@ import { FeatureTip } from "./FeatureTip"
 import HookMessage from "./HookMessage"
 import { MarkdownRow } from "./MarkdownRow"
 import NewTaskPreview from "./NewTaskPreview"
+import NoticeRow from "./NoticeRow"
 import PlanCompletionOutputRow from "./PlanCompletionOutputRow"
 import QuoteButton from "./QuoteButton"
 import ReportBugPreview from "./ReportBugPreview"
@@ -914,6 +915,7 @@ export const ChatRowContent = memo(
 								images={message.images}
 								messageTs={message.ts}
 								sendMessageFromChatRow={sendMessageFromChatRow}
+								sentFrom={message.sentFrom}
 								text={message.text}
 							/>
 						)
@@ -931,6 +933,9 @@ export const ChatRowContent = memo(
 						)
 					case "error":
 						return <ErrorRow errorType="error" message={message} />
+					// Cline Cubed: information, not a problem, drawn quietly rather than as an alarm.
+					case "notice":
+						return <NoticeRow text={message.text} />
 					case "diff_error":
 						return <ErrorRow errorType="diff_error" message={message} />
 					case "clineignore_error":

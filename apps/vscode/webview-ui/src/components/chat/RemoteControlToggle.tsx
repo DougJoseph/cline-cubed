@@ -16,6 +16,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { FileServiceClient, RemoteControlServiceClient } from "@/services/grpc-client"
+import { OPEN_REMOTE_CONTROL_SETTINGS } from "./remoteControlEvents"
 import {
 	DeviceIcon,
 	deviceBrowser,
@@ -61,11 +62,17 @@ const POWER_LED: Record<string, LedColor> = {
 	failed: "fault",
 }
 
+/** Which devices a list holds, to tell when it changed. */
+function deviceListKey(devices: Array<{ id: string }>): string {
+	return devices.map((device) => device.id).join(",")
+}
+
 /** The one-line summary of a relay notice; the same words as the relay box's titles in `remoteControlManager.ts`. */
 const NOTICE_SUMMARY: Record<string, string> = {
 	"update-needed": "One update needed",
 	behind: "Behind, automatic updates off",
 	"update-failed": "Automatic update failed",
+	"newer-base": "New index.php available",
 }
 
 /** How often the open popover asks the relay for its devices again, so their lights stay current. */
@@ -86,6 +93,8 @@ const RemoteControlToggle: React.FC = () => {
 	const { remoteControl, relaySettings, currentTaskItem } = useExtensionState()
 	const chatId = currentTaskItem?.id ?? ""
 	const [pairing, setPairing] = useState<{ code: string; link: string; qr: string; expiresAt: number }>()
+	/** The pairing code was just copied; its button shows a check mark for a moment. */
+	const [codeCopied, setCodeCopied] = useState(false)
 	const [pairNote, setPairNote] = useState("")
 	const [devices, setDevices] = useState<PairedDevice[]>([])
 	// The devices already paired when a code is shown, so a device that pairs with it can be noticed.
@@ -101,16 +110,36 @@ const RemoteControlToggle: React.FC = () => {
 	const [relayKey, setRelayKey] = useState("")
 	const [relayPoll, setRelayPoll] = useState("")
 	const [relayNote, setRelayNote] = useState("")
+	// Which of the two actions that cannot be undone is waiting for its confirmation, if either.
+	const [confirming, setConfirming] = useState<"" | "unpair-all" | "replace-key">("")
+	// What "Unpair every device" did, shown in the devices popup until it closes or the list of devices
+	// changes; `devices` is the list it was written against, or null for a failure that names no list.
+	const [devicesNote, setDevicesNote] = useState<{ text: string; failed: boolean; devices: string | null }>()
 	const [installer, setInstaller] = useState<SavedInstaller>()
 	// The parts that open and close. Relay settings follows the relay (open until it connects) unless
 	// opened or closed by hand; Get installer's two parts follow whether a relay is installed.
 	const [relayDetailsOpen, setRelayDetailsOpen] = useState(false)
 	const [noticeOpen, setNoticeOpen] = useState(false)
 	const [settingsOpenChoice, setSettingsOpenChoice] = useState<boolean>()
+	// `/remote-control` with no relay set up opens the popover at Relay settings.
+	useEffect(() => {
+		const open = () => {
+			setIsVisible(true)
+			setSettingsOpenChoice(true)
+		}
+		window.addEventListener(OPEN_REMOTE_CONTROL_SETTINGS, open)
+		return () => window.removeEventListener(OPEN_REMOTE_CONTROL_SETTINGS, open)
+	}, [])
 	const [updateStepsOpen, setUpdateStepsOpen] = useState(true)
 	const [installStepsOpen, setInstallStepsOpen] = useState(true)
 	// The popup dedicated to the paired devices; `focusId` is the device whose tile opened it, "" for See all.
 	const [devicesPanel, setDevicesPanel] = useState<{ focusId: string }>()
+	// The devices popup's note goes when the popup closes.
+	useEffect(() => {
+		if (!devicesPanel) {
+			setDevicesNote(undefined)
+		}
+	}, [devicesPanel])
 	const devicesPanelRef = useRef<HTMLDivElement>(null)
 	// The clock the device lights are read against, moved on with each device listing.
 	const [nowMs, setNowMs] = useState(() => Date.now())
@@ -134,7 +163,15 @@ const RemoteControlToggle: React.FC = () => {
 			.catch((error) => console.error("Failed to read remote control state:", error))
 	}, [remoteControl])
 
-	useClickAway(modalRef, () => setIsVisible(false))
+	// A click outside closes the popover, except a click on the relay notice box standing in front of
+	// it: closing that box leaves the popover as it was.
+	useClickAway(modalRef, (event) => {
+		const target = event.target as Element | null
+		if (target?.closest?.('[data-testid="relay-notice-popup"], [data-testid="relay-notice-backdrop"]')) {
+			return
+		}
+		setIsVisible(false)
+	})
 
 	useEffect(() => {
 		if (!isVisible || !buttonRef.current) {
@@ -430,6 +467,19 @@ const RemoteControlToggle: React.FC = () => {
 
 	const closePairing = useCallback(() => setPairing(undefined), [])
 
+	const copyPairingCode = useCallback(async () => {
+		if (!pairing) {
+			return
+		}
+		try {
+			await navigator.clipboard.writeText(pairing.code)
+			setCodeCopied(true)
+			setTimeout(() => setCodeCopied(false), 1500)
+		} catch (error) {
+			console.error("Could not copy the pairing code:", error)
+		}
+	}, [pairing])
+
 	// The pairing popover closes on Escape, when its code runs out, and once a device pairs with it;
 	// a code that has done its job, or can no longer, has no reason to stay on screen.
 	useEffect(() => {
@@ -466,6 +516,47 @@ const RemoteControlToggle: React.FC = () => {
 			closePairing()
 		}
 	})
+
+	const removeAllDevices = useCallback(() => {
+		setConfirming("")
+		RemoteControlServiceClient.removeAllPairedDevices(EmptyRequest.create({}))
+			.then((result) => {
+				setDevices(result.devices)
+				// Shown in the devices popup, where the person just pressed it: plain when it worked, as an
+				// error when it did not.
+				const listed = deviceListKey(result.devices)
+				setDevicesNote(
+					result.error
+						? { text: result.error, failed: true, devices: listed }
+						: {
+								text: "Every device is unpaired. Each one has to pair again to use the relay.",
+								failed: false,
+								devices: listed,
+							},
+				)
+			})
+			.catch((error) => {
+				console.error("Failed to unpair every device:", error)
+				setDevicesNote({ text: "Could not reach the extension.", failed: true, devices: null })
+			})
+	}, [])
+
+	const replaceKey = useCallback(async () => {
+		setConfirming("")
+		setBusy(true)
+		try {
+			const result = await RemoteControlServiceClient.replaceRelayKey(EmptyRequest.create({}))
+			setRelayNote(
+				result.error ||
+					`The relay has a new key, ending ${result.keyMasked}, and it is stored. The old key no longer works.`,
+			)
+		} catch (error) {
+			console.error("Failed to replace the relay key:", error)
+			setRelayNote("Could not reach the extension.")
+		} finally {
+			setBusy(false)
+		}
+	}, [])
 
 	const removeDevice = useCallback((deviceId: string) => {
 		RemoteControlServiceClient.removePairedDevice(StringRequest.create({ value: deviceId }))
@@ -599,6 +690,13 @@ const RemoteControlToggle: React.FC = () => {
 										{relayErrorLine}
 									</div>
 								) : null}
+								{status?.relayCheck ? (
+									<div
+										className="text-xs text-muted-foreground mt-1 wrap-anywhere"
+										data-testid="remote-control-relay-check">
+										{status.relayCheck}
+									</div>
+								) : null}
 								{relayDetailsOpen ? (
 									<div
 										className="mt-1.5 ml-5 flex flex-col gap-1 text-xs text-muted-foreground select-all"
@@ -652,7 +750,9 @@ const RemoteControlToggle: React.FC = () => {
 											{NOTICE_SUMMARY[status.relayNoticeKind] ?? "Relay notice"}
 										</span>
 									</button>
-									{status.relayNoticeKind === "update-needed" || status.relayNoticeKind === "behind" ? (
+									{status.relayNoticeKind === "update-needed" ||
+									status.relayNoticeKind === "behind" ||
+									status.relayNoticeKind === "newer-base" ? (
 										<VSCodeButton
 											appearance="secondary"
 											data-testid="remote-control-relay-notice-installer"
@@ -802,6 +902,40 @@ const RemoteControlToggle: React.FC = () => {
 											Get installer
 										</VSCodeButton>
 									</div>
+									{relaySettings?.hasKey ? (
+										confirming === "replace-key" ? (
+											<div
+												className="flex flex-col gap-1.5 rounded-sm border border-[var(--vscode-focusBorder)] p-2 text-xs"
+												data-testid="relay-replace-key-confirm">
+												<div>
+													Replace the relay key? The relay makes a new one, Cline Cubed stores it, and
+													the key ending {relaySettings.keyMasked} stops working. Paired devices stay
+													paired.
+												</div>
+												<div className="flex gap-1.5">
+													<VSCodeButton
+														data-testid="relay-replace-key-yes"
+														disabled={busy}
+														onClick={() => void replaceKey()}>
+														Replace the relay key
+													</VSCodeButton>
+													<VSCodeButton appearance="secondary" onClick={() => setConfirming("")}>
+														Cancel
+													</VSCodeButton>
+												</div>
+											</div>
+										) : (
+											<div>
+												<VSCodeButton
+													appearance="secondary"
+													data-testid="relay-replace-key"
+													disabled={busy || !relayConnected}
+													onClick={() => setConfirming("replace-key")}>
+													Replace the relay key
+												</VSCodeButton>
+											</div>
+										)
+									) : null}
 									{relaySettings?.error || relayNote ? (
 										<div
 											className="text-xs text-muted-foreground whitespace-pre-line"
@@ -928,7 +1062,47 @@ const RemoteControlToggle: React.FC = () => {
 								</VSCodeButton>
 							</div>
 							<div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 text-xs">
+								{devicesNote &&
+								(devicesNote.devices === null || devicesNote.devices === deviceListKey(devices)) ? (
+									<div
+										className={`mb-2 ${devicesNote.failed ? "text-error" : "text-muted-foreground"}`}
+										data-testid="remote-control-devices-note">
+										{devicesNote.text}
+									</div>
+								) : null}
 								{devices.length === 0 ? <div className="text-muted-foreground">No device is paired.</div> : null}
+								{devices.length > 0 ? (
+									confirming === "unpair-all" ? (
+										<div
+											className="mb-2 flex flex-col gap-1.5 rounded-sm border border-[var(--vscode-focusBorder)] p-2"
+											data-testid="remote-control-unpair-all-confirm">
+											<div>
+												Unpair all {devices.length} {devices.length === 1 ? "device" : "devices"}? Each
+												one has to pair again before it can use the relay.
+											</div>
+											<div className="flex gap-1.5">
+												<VSCodeButton
+													data-testid="remote-control-unpair-all-yes"
+													onClick={removeAllDevices}>
+													Unpair every device
+												</VSCodeButton>
+												<VSCodeButton appearance="secondary" onClick={() => setConfirming("")}>
+													Cancel
+												</VSCodeButton>
+											</div>
+										</div>
+									) : (
+										<div className="mb-2">
+											<VSCodeButton
+												appearance="secondary"
+												data-testid="remote-control-unpair-all"
+												disabled={!relayConnected}
+												onClick={() => setConfirming("unpair-all")}>
+												Unpair every device
+											</VSCodeButton>
+										</div>
+									)
+								) : null}
 								{devices.map((device) => {
 									const link = deviceLink(device)
 									const browser = deviceBrowser(device.name)
@@ -973,7 +1147,7 @@ const RemoteControlToggle: React.FC = () => {
 
 					{pairing ? (
 						<div
-							className="absolute left-4 right-4 top-1/2 z-30 flex -translate-y-1/2 flex-col gap-1.5 rounded-sm border border-[var(--vscode-focusBorder)] bg-[var(--vscode-editorWidget-background)] p-3 shadow-lg text-xs"
+							className="absolute left-4 right-4 bottom-4 z-30 flex flex-col gap-1.5 rounded-sm border border-[var(--vscode-focusBorder)] bg-[var(--vscode-editorWidget-background)] p-3 shadow-lg text-xs"
 							data-testid="remote-control-pairing-popover"
 							ref={pairingRef}>
 							<div className="flex items-start justify-between gap-2">
@@ -995,6 +1169,14 @@ const RemoteControlToggle: React.FC = () => {
 								<div className="rounded-sm border border-[var(--vscode-focusBorder)] px-3 py-2 font-mono text-lg tracking-widest select-all">
 									{pairing.code}
 								</div>
+								<VSCodeButton
+									appearance="icon"
+									aria-label="Copy code"
+									data-testid="remote-control-pairing-copy"
+									onClick={copyPairingCode}
+									title="Copy code">
+									<span className={`codicon codicon-${codeCopied ? "check" : "copy"}`} />
+								</VSCodeButton>
 							</div>
 							<div
 								className="text-muted-foreground select-all wrap-anywhere"

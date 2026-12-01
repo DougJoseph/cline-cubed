@@ -22,11 +22,58 @@ export interface SdkMessageCoordinatorOptions {
 	getMinter?: () => MessageIdMinter
 }
 
+/** How long a note that a chat's next message came from a paired device waits for that message. */
+const NEXT_FROM_DEVICE_MS = 30_000
+
 export class SdkMessageCoordinator {
 	private readonly sessionEventListeners = new Set<SessionEventListener>()
 	private saveClineMessagesTimer: ReturnType<typeof setTimeout> | undefined
+	/**
+	 * Per chat: the paired device each coming user message was sent from, matched to its message by the
+	 * message's text, and kept until it expires. Matched by text, not by order, because a message sent
+	 * while the chat is busy is shown once while it waits and again when it is delivered, and messages
+	 * from two devices can arrive in any order.
+	 */
+	private readonly nextFromDevice = new Map<string, Array<{ name: string; text: string; until: number }>>()
 
 	constructor(private readonly options: SdkMessageCoordinatorOptions) {}
+
+	/**
+	 * Cline Cubed: notes that the message with this text, coming to `sessionId`, was sent from a paired
+	 * device, so each copy of it the chat adds is stamped with that device's name. Remote Control calls
+	 * this just before it hands the message to the chat.
+	 */
+	noteNextMessageFrom(sessionId: string, deviceName: string, text: string): void {
+		if (!sessionId || !deviceName) {
+			return
+		}
+		const notes = this.nextFromDevice.get(sessionId) ?? []
+		notes.push({ name: deviceName, text: text.trim(), until: Date.now() + NEXT_FROM_DEVICE_MS })
+		this.nextFromDevice.set(sessionId, notes)
+	}
+
+	/** Puts a noted device's name on each user message added to that chat whose text is the noted message's. */
+	private markSentFrom(messages: ClineMessage[], sessionId?: string): void {
+		if (!sessionId) {
+			return
+		}
+		const now = Date.now()
+		const notes = (this.nextFromDevice.get(sessionId) ?? []).filter((note) => note.until >= now)
+		if (notes.length === 0) {
+			this.nextFromDevice.delete(sessionId)
+			return
+		}
+		this.nextFromDevice.set(sessionId, notes)
+		for (const message of messages) {
+			if (message.type === "say" && message.say === "user_feedback" && message.sentFrom === undefined) {
+				const text = (message.text ?? "").trim()
+				const note = notes.find((candidate) => candidate.text === text)
+				if (note) {
+					message.sentFrom = note.name
+				}
+			}
+		}
+	}
 
 	/**
 	 * Stamp `seq` (freshness) and `epoch` (fence) on each message IN PLACE, synchronously,
@@ -93,6 +140,7 @@ export class SdkMessageCoordinator {
 	appendMessages(messages: ClineMessage[], sessionId?: string): void {
 		// Stamp seq/epoch BEFORE storing/emitting so both the message-state handler and the
 		// partial-message stream carry identical, freshness-ordered, epoch-fenced messages.
+		this.markSentFrom(messages, sessionId)
 		this.stamp(messages)
 
 		const task = this.options.getTask(sessionId)

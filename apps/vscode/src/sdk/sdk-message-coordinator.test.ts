@@ -121,4 +121,63 @@ describe("SdkMessageCoordinator", () => {
 		expect(m.seq).toBeUndefined()
 		expect(m.epoch).toBeUndefined()
 	})
+	it("puts a noted paired device on the user message with that text added to that chat", () => {
+		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
+		coordinator.noteNextMessageFrom("chat-1", "iPhone name", "from the phone")
+		const say = (ts: number, kind: "text" | "user_feedback", text: string) =>
+			({ ts, type: "say" as const, say: kind, text, partial: false }) as ClineMessage
+		const reply = say(1, "text", "from the phone")
+		coordinator.appendMessages([reply], "chat-1")
+		expect(reply.sentFrom).toBeUndefined()
+		const elsewhere = say(2, "user_feedback", "from the phone")
+		coordinator.appendMessages([elsewhere], "chat-2")
+		expect(elsewhere.sentFrom).toBeUndefined()
+		const typed = say(3, "user_feedback", "typed in VS Code")
+		coordinator.appendMessages([typed], "chat-1")
+		expect(typed.sentFrom).toBeUndefined()
+		const sent = say(4, "user_feedback", "  from the phone ")
+		coordinator.appendMessages([sent], "chat-1")
+		expect(sent.sentFrom).toBe("iPhone name")
+	})
+
+	it("gives each message sent back to back its own device, whatever order they arrive in, and every copy of one", () => {
+		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
+		coordinator.noteNextMessageFrom("chat-1", "phone", "one")
+		coordinator.noteNextMessageFrom("chat-1", "phone", "two")
+		coordinator.noteNextMessageFrom("chat-1", "laptop", "three")
+		const user = (ts: number, text: string) =>
+			({ ts, type: "say" as const, say: "user_feedback" as const, text, partial: false }) as ClineMessage
+		const waiting = user(1, "two")
+		const three = user(2, "three")
+		coordinator.appendMessages([waiting, three], "chat-1")
+		const delivered = user(3, "two")
+		const one = user(4, "one")
+		coordinator.appendMessages([delivered, one], "chat-1")
+		expect([waiting.sentFrom, three.sentFrom, delivered.sentFrom, one.sentFrom]).toEqual([
+			"phone",
+			"laptop",
+			"phone",
+			"phone",
+		])
+	})
+
+	it("drops a note whose message never came", () => {
+		vi.useFakeTimers()
+		try {
+			const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
+			coordinator.noteNextMessageFrom("chat-1", "iPhone name", "late")
+			vi.advanceTimersByTime(31_000)
+			const typed = {
+				ts: 1,
+				type: "say" as const,
+				say: "user_feedback" as const,
+				text: "late",
+				partial: false,
+			} as ClineMessage
+			coordinator.appendMessages([typed], "chat-1")
+			expect(typed.sentFrom).toBeUndefined()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 })

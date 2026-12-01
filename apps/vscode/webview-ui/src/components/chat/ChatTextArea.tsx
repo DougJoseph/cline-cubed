@@ -78,6 +78,8 @@ interface ChatTextAreaProps {
 	 * `Docs/2026-08-30_7.05pm_up-arrow-prompt-history-in-the-chat-box.md`.
 	 */
 	promptHistory?: string[]
+	/** Cline Cubed: called when Send or Enter is pressed while sending is refused, for the debug log. */
+	onSendRefused?: () => void
 	/**
 	 * Cline Cubed: a suggested consent reply to show in place of the placeholder; Tab puts it in the
 	 * box. Set only while the box is empty and the chat waits for a message.
@@ -206,6 +208,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			setSelectedImages,
 			setSelectedFiles,
 			onSend,
+			onSendRefused,
 			onSelectFilesAndImages,
 			shouldDisableFilesAndImages,
 			onHeightChange,
@@ -699,6 +702,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						// already-focused element never re-fires onFocus), which hides the
 						// plan/act mode outline until a real blur/refocus cycle.
 						onSend()
+					} else {
+						onSendRefused?.()
 					}
 				}
 
@@ -784,6 +789,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				slashCommandsQuery,
 				handleSlashCommandsSelect,
 				sendingDisabled,
+				onSendRefused,
 				promptHistory,
 				historyPos,
 				savedDraft,
@@ -1618,6 +1624,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								onClick={() => {
 									if (!sendingDisabled) {
 										onSend()
+									} else {
+										onSendRefused?.()
 									}
 								}}
 							/>

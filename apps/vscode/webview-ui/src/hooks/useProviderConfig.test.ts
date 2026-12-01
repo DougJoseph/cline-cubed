@@ -6,6 +6,12 @@ import { ModelsServiceClient } from "@/services/grpc-client"
 import { getSettingsHealth, resetSettingsHealth } from "@/utils/settingsHealth"
 import { fromProtobufProviderModelOverrides, toProtobufProviderModelOverrides, useProviderConfig } from "./useProviderConfig"
 
+// The hook reads the extension's state to notice a model profile changing the provider's settings;
+// these tests render it on its own, so they supply that state with no selection in it.
+vi.mock("@/context/ExtensionStateContext", () => ({
+	useExtensionState: () => ({ apiConfiguration: {} }),
+}))
+
 vi.mock("@/services/grpc-client", () => ({
 	ModelsServiceClient: {
 		readProviderConfig: vi.fn(),

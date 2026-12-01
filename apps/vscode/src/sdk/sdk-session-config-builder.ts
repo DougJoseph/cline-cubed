@@ -7,11 +7,23 @@ import { createAlwaysRememberedFilesExtension, createEndpointLocalCheck } from "
 import { buildSessionConfig, type SessionConfigInput } from "./cline-session-factory"
 import { consentSuggestionMessage, createConsentSuggestionExtension } from "./consent-suggestion"
 import { buildAgentHooks, type HookMessageEmitter } from "./hooks-adapter"
-import { imageLimitsFromMegabytes } from "./image-descriptions"
+import { type ImageLimits, imageLimitsFromMegabytes } from "./image-descriptions"
 import { createImageDescriptionsExtension } from "./image-descriptions-extension"
 import type { ProviderConfigStore } from "./model-catalog/contracts"
 import { parseProviderId } from "./model-catalog/provider-id"
 import { NO_MODEL_SELECTED_ID, providerModelIsSetByProvider } from "./model-catalog/stored-mode-model"
+
+/**
+ * The image limits in Settings, in bytes: what the chat's engine allows, and what the remote page
+ * shrinks its images to, so the two read the same values.
+ */
+export function imageLimitsFromSettings(stateManager: Pick<StateManager, "getGlobalSettingsKey">): ImageLimits {
+	return imageLimitsFromMegabytes({
+		total: stateManager.getGlobalSettingsKey("imagesTotalLimitMb") ?? 8,
+		perImageEncoded: stateManager.getGlobalSettingsKey("imagesPerImageLimitMb") ?? 5,
+		perImageDecoded: stateManager.getGlobalSettingsKey("imagesPerImageDecodedLimitMb") ?? 6,
+	})
+}
 
 export interface SdkSessionConfigBuilderOptions {
 	stateManager: StateManager
@@ -60,11 +72,7 @@ export class SdkSessionConfigBuilder {
 
 		const modelInfo = config.knownModels?.[config.modelId]
 		// The user's image limits reach the engine's own budget, so the two agree.
-		const limits = imageLimitsFromMegabytes({
-			total: this.options.stateManager.getGlobalSettingsKey("imagesTotalLimitMb") ?? 8,
-			perImageEncoded: this.options.stateManager.getGlobalSettingsKey("imagesPerImageLimitMb") ?? 5,
-			perImageDecoded: this.options.stateManager.getGlobalSettingsKey("imagesPerImageDecodedLimitMb") ?? 6,
-		})
+		const limits = imageLimitsFromSettings(this.options.stateManager)
 		config.mediaBudget = {
 			maxTotalMediaBytes: limits.maxTotalBytes,
 			maxImageEncodedBytes: limits.maxImageEncodedBytes,
@@ -92,8 +100,9 @@ export class SdkSessionConfigBuilder {
 				switchedOff(stateManager.getWorkspaceStateKey("localSkillsToggles"), paths)
 			)
 		}
+		// A quiet informational line in the chat, drawn in faint gray: information, never an alarm.
 		const emitNotice = (text: string, sessionId: string | undefined) => {
-			const message: ClineMessage = { ts: Date.now(), type: "say", say: "error", text, partial: false }
+			const message: ClineMessage = { ts: Date.now(), type: "say", say: "notice", text, partial: false }
 			if (this.options.emitSessionMessage) {
 				this.options.emitSessionMessage(message, sessionId)
 			} else {
@@ -119,6 +128,7 @@ export class SdkSessionConfigBuilder {
 						this.options.emitHookMessage(message)
 					}
 				},
+				emitNotice,
 			}),
 			createImageDescriptionsExtension({
 				stateManager: this.options.stateManager,

@@ -10,6 +10,7 @@ const clearTask = vi.fn().mockResolvedValue(undefined)
 const condense = vi.fn().mockResolvedValue(undefined)
 const trackIntent = vi.fn().mockResolvedValue(undefined)
 const toggleRemoteControl = vi.fn().mockResolvedValue(undefined)
+const toggleChatSharing = vi.fn().mockResolvedValue({ shared: true, needsSetup: false, error: "" })
 
 vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: {
@@ -26,6 +27,7 @@ vi.mock("@/services/grpc-client", () => ({
 	},
 	RemoteControlServiceClient: {
 		toggleRemoteControl: (req: unknown) => toggleRemoteControl(req),
+		toggleChatSharing: (req: unknown) => toggleChatSharing(req),
 	},
 }))
 
@@ -123,6 +125,8 @@ describe("useMessageHandlers — send routing", () => {
 		trackIntent.mockResolvedValue(undefined)
 		toggleRemoteControl.mockReset()
 		toggleRemoteControl.mockResolvedValue(undefined)
+		toggleChatSharing.mockReset()
+		toggleChatSharing.mockResolvedValue({ shared: true, needsSetup: false, error: "" })
 		mockTurnState = undefined
 		mockSurfaceBoundTaskId = undefined
 	})
@@ -171,30 +175,41 @@ describe("useMessageHandlers — send routing", () => {
 		expect(trackIntent).not.toHaveBeenCalled()
 	})
 
-	it("routes /remote-control to the toggle RPC instead of sending it as a message", async () => {
+	it("shares or stops sharing this chat on /remote-control, as in Claude, and never sends it as a message", async () => {
 		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const opened = vi.fn()
+		window.addEventListener("cline-cubed:open-remote-control-settings", opened)
 		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
 
 		await act(async () => {
 			await result.current.handleSendMessage("/remote-control", [], [])
 		})
 
-		expect(toggleRemoteControl).toHaveBeenCalledTimes(1)
+		window.removeEventListener("cline-cubed:open-remote-control-settings", opened)
+		expect(toggleChatSharing).toHaveBeenCalledWith({ value: "chat-42" })
+		expect(toggleRemoteControl).not.toHaveBeenCalled()
+		expect(opened).not.toHaveBeenCalled()
 		expect(condense).not.toHaveBeenCalled()
 		expect(newTask).not.toHaveBeenCalled()
 		expect(askResponse).not.toHaveBeenCalled()
 		expect(trackIntent).not.toHaveBeenCalled()
 	})
 
-	it("routes /remote-control with no active task — the mode is the machine's, not the chat's", async () => {
+	it("opens the Remote Control popover at Relay settings when /remote-control finds no relay set up", async () => {
 		mockTurnState = { phase: "idle", seq: 1 }
+		toggleChatSharing.mockResolvedValue({ shared: false, needsSetup: true, error: "" })
+		const opened = vi.fn()
+		window.addEventListener("cline-cubed:open-remote-control-settings", opened)
 		const { result } = renderHook(() => useMessageHandlers([], makeChatState([])))
 
 		await act(async () => {
 			await result.current.handleSendMessage("/remote-control", [], [])
 		})
 
-		expect(toggleRemoteControl).toHaveBeenCalledTimes(1)
+		window.removeEventListener("cline-cubed:open-remote-control-settings", opened)
+		expect(opened).toHaveBeenCalledTimes(1)
+		expect(toggleRemoteControl).not.toHaveBeenCalled()
 		expect(newTask).not.toHaveBeenCalled()
 		expect(askResponse).not.toHaveBeenCalled()
 		expect(trackIntent).not.toHaveBeenCalled()

@@ -178,6 +178,11 @@ class LocalSessionPersistenceAdapter implements SessionPersistenceAdapter {
 			fields.push("conversation_id = ?");
 			params.push(input.conversationId ?? null);
 		}
+		// LOCAL PATCH (2026-11-30): the process the session now runs in; see `pid` in types/session.ts.
+		if (input.pid !== undefined) {
+			fields.push("pid = ?");
+			params.push(input.pid);
+		}
 		if (fields.length === 0) {
 			const row = await this.getSession(input.sessionId);
 			return { updated: !!row, statusLock: row?.statusLock ?? 0 };

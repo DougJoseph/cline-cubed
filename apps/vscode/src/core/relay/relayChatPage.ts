@@ -16,6 +16,17 @@
 export const PAGE_VERSION_TOKEN = "__CC_RELAY_VERSION__"
 export const PAGE_ICON_TOKEN = "__CC_BRAND_ICON__"
 /**
+ * Written in by the extension only when it sends the relay this code: the time it was sent, in
+ * milliseconds. Code built into `index.php` keeps the token, and its About shows no update time.
+ */
+export const PAGE_SENT_AT_TOKEN = "__CC_SENT_AT__"
+/**
+ * Cline Cubed: written in by the extension when it sends the relay this code: the code's own version
+ * label (`displayLabel` in relayClient.ts), so a page can say which code it is running and can tell
+ * from an update that newer code has been sent.
+ */
+export const PAGE_LABEL_TOKEN = "__CC_DISPLAY_LABEL__"
+/**
  * Written in by the relay itself each time it serves the page: the version of its `index.php`, and
  * whether the chat display code came built into it ("built-in") or was sent by Cline Cubed ("sent").
  */
@@ -43,6 +54,14 @@ body.in-chat .brand{display:none}
 .chat-head .row{display:flex;align-items:center;gap:.55rem}
 .chat-head a.icon-button{text-decoration:none;color:var(--fg);border:1px solid var(--border);background:var(--input-bg)}
 .chat-head .titles{flex:1;min-width:0;text-align:center;border:1px solid var(--border);border-radius:999px;padding:.2rem .9rem}
+.chat-head .titles{cursor:pointer}
+.name-sheet{padding:.2rem 0 1rem}
+.name-sheet .whole-name{font-size:1.1rem;font-weight:600;white-space:pre-wrap;word-wrap:break-word;margin:0 0 .35rem}
+.name-sheet .folder{font-size:var(--fs-small);color:var(--muted);margin:0 0 1rem;word-wrap:break-word}
+.chat-link .chat-name{flex:1;min-width:0}
+.chat-link .edit-name{background:none;border:1px solid var(--border);color:var(--muted);margin:0 0 0 .5rem;flex-shrink:0}
+.chat-rename{display:flex;gap:.4rem;align-items:center}
+.chat-rename input{flex:1;min-width:0;font-size:16px}
 .chat-head .name{font-size:.95rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-head .folder{font-size:.75rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .menu{position:absolute;right:1rem;top:3.1rem;background:var(--code-bg);border:1px solid var(--border);border-radius:var(--radius);padding:.3rem;min-width:10rem}
@@ -63,8 +82,17 @@ body.in-chat .brand{display:none}
 .reply.you{background:var(--cred-bg);border-radius:var(--radius);padding:.65rem .9rem;margin-left:2.5rem}
 .reply.done{border-left:3px solid var(--ok);padding-left:.75rem}
 .reply.error{color:var(--fail)}
+.reply.notice{color:var(--muted);font-size:var(--fs-small);margin:.5rem 0}
+.msg-time{float:right;margin:0 0 .2rem .6rem;opacity:.55;font-size:var(--fs-small);line-height:1.6;white-space:nowrap;cursor:pointer;transition:opacity 180ms ease}
+.msg-time-detail{font-size:0;transition:font-size 180ms ease}
+.msg-time.open{opacity:1}
+.msg-time.open .msg-time-detail{font-size:inherit}
+@media (hover:hover){.msg-time:hover{opacity:1;transition-delay:280ms}.msg-time:hover .msg-time-detail{font-size:inherit;transition-delay:280ms}}
 .steps{display:flex;align-items:center;gap:.6rem;color:var(--muted);background:none;border:0;padding:.35rem 0;margin:.2rem 0;font-size:var(--fs-small);cursor:pointer;text-align:left}
 .steps:hover{color:var(--fg)}
+.choices{display:flex;flex-direction:column;gap:.5rem;margin:-.4rem 0 .9rem}
+.choice{text-align:left;font-size:var(--fs-body);color:var(--fg);background:var(--input-bg);border:1px solid var(--border);border-radius:var(--radius);padding:.6rem .9rem;cursor:pointer}
+.choice:hover{border-color:var(--accent)}
 .glyph{font-family:ui-monospace,monospace;font-size:.95rem;width:1.6rem;flex-shrink:0;text-align:center}
 .waiting{border:1px solid var(--accent);border-radius:var(--radius);padding:.75rem 1rem;margin:.75rem 0}
 .waiting .what{font-size:.8rem;color:var(--muted);margin-bottom:.35rem}
@@ -102,10 +130,24 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 .dots span:nth-child(2){animation-delay:.2s}
 .dots span:nth-child(3){animation-delay:.4s}
 @keyframes pulse{0%,80%,100%{opacity:.25;transform:scale(.75)}40%{opacity:1;transform:scale(1)}}
-.composer{display:flex;gap:.5rem;align-items:flex-end;border:1px solid var(--border);border-radius:var(--radius);padding:.4rem .4rem .4rem .9rem;background:var(--input-bg)}
-.composer textarea{flex:1;min-height:2.2rem;max-height:10rem;resize:none;font:inherit;padding:.4rem 0;color:var(--fg);background:none;border:0;outline:none}
-.composer button{background:var(--accent);color:var(--accent-fg);border:0;font-weight:700}
-.composer .suggestion-tab{align-self:center;background:none;color:var(--muted);border:1px solid var(--border);border-radius:4px;font-weight:400;font-size:.75rem;line-height:1.2;padding:.15rem .45rem;margin:0;cursor:pointer;flex-shrink:0}
+.composer{display:flex;gap:.5rem;align-items:flex-end;border:1px solid var(--border);border-radius:var(--radius);padding:.4rem;background:var(--input-bg)}
+.composer textarea{flex:1;min-width:0;box-sizing:border-box;height:2.3rem;min-height:2.3rem;max-height:10rem;overflow-y:auto;resize:none;font:inherit;line-height:1.4rem;padding:.45rem 0 .45rem .3rem;color:var(--fg);background:none;border:0;outline:none}
+/* An iPhone zooms in on a text box with text under 16 pixels and does not zoom back out. */
+.composer textarea,#pair-code,.rename input{font-size:16px}
+.composer button{background:var(--accent);color:var(--accent-fg);border:0;font-weight:700;cursor:pointer}
+.composer button.quiet{background:none;color:var(--muted);border:1px solid var(--border);font-weight:400}
+.composer button.quiet:hover{color:var(--fg)}
+.composer .suggestion-tab{font-size:.72rem}
+.composer .mic svg,.composer #attach svg{width:1.05rem;height:1.05rem;display:block}
+.composer .mic.listening{color:var(--accent-fg);background:var(--accent);border-color:var(--accent);animation:listen 1.4s ease-in-out infinite}
+@keyframes listen{50%{opacity:.6}}
+.attachments{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 .45rem}
+.thumb{position:relative;width:3.6rem;height:3.6rem;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:var(--code-bg)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb button{position:absolute;top:.15rem;right:.15rem;width:1.35rem;height:1.35rem;border-radius:50%;padding:0;margin:0;font-size:.85rem;line-height:1;background:rgba(0,0,0,.65);color:#fff;border:0;cursor:pointer}
+.composer-note{font-size:var(--fs-small);color:var(--fail);margin:.35rem .2rem 0}
+.composer-note.wait{color:var(--muted)}
+body.has-attachments #chat-view{padding-bottom:14rem}
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
 .sheet{position:fixed;left:0;right:0;margin:0 auto;max-width:52rem;box-sizing:border-box;bottom:0;z-index:21;max-height:82vh;overflow:auto;background:var(--code-bg);border-radius:var(--radius) var(--radius) 0 0;padding:.6rem 1.2rem 1.5rem;animation:rise .2s ease-out}
 @keyframes rise{from{transform:translateY(30%);opacity:.4}to{transform:none;opacity:1}}
@@ -140,6 +182,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 	</section>
 	<section id="list-view" class="hidden">
 		<h1>Your shared chats</h1>
+		<p id="list-note" class="notice hidden"></p>
 		<div id="chat-list"></div>
 		<p id="list-empty" class="notice hidden">No chats are shared yet. In Cline Cubed, open a chat's Remote Control popover and turn on <strong>Share this chat with my devices</strong>.</p>
 	</section>
@@ -147,7 +190,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		<div class="bar chat-head"><div class="bar-inner">
 			<div class="row">
 				<a class="icon-button" href="#" aria-label="Back to the chat list">&lsaquo;</a>
-				<div class="titles">
+				<div class="titles" id="chat-titles" role="button" tabindex="0" aria-label="The chat's whole name">
 					<div class="name" id="chat-title"></div>
 					<div class="folder" id="chat-folder"></div>
 				</div>
@@ -158,7 +201,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 				<button type="button" class="icon-button" id="menu-button" aria-label="Chat menu">&middot;&middot;&middot;</button>
 			</div>
 			<div class="menu hidden" id="menu">
-				<button type="button" id="rename-button"><span class="ico">&#9998;</span>Rename</button>
+				<button type="button" id="rename-button"><span class="ico">&#9998;</span>Rename Chat</button>
 				<button type="button" id="copy-link-button"><span class="ico">&#10697;</span><span id="copy-link-label">Copy link</span></button>
 				<button type="button" id="tasks-button"><span class="ico">&#9656;</span>Background tasks</button>
 				<button type="button" id="theme-menu-button"><span class="ico">&#9680;</span><span id="theme-menu-label"></span></button>
@@ -178,11 +221,16 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			<button type="button" id="context-bar" class="context-bar hidden"></button>
 			<div id="working" class="working hidden"><span class="dots"><span></span><span></span><span></span></span>Working&hellip;</div>
 			<button type="button" id="auto" class="auto-line hidden"></button>
+			<div id="attachments" class="attachments hidden"></div>
 			<form id="composer" class="composer">
+				<button type="button" id="attach" class="icon-button quiet" aria-label="Add images" title="Add images"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+				<input type="file" id="attach-input" class="hidden" accept="image/*" multiple>
 				<textarea id="message-input" rows="1" placeholder="Message this chat"></textarea>
-				<button type="button" id="suggestion-tab" class="suggestion-tab hidden" aria-label="Use the suggested reply" title="Press Tab to put the suggested reply in the box">Tab</button>
+				<button type="button" id="suggestion-tab" class="icon-button quiet suggestion-tab hidden" aria-label="Use the suggested reply" title="Press Tab to put the suggested reply in the box">Tab</button>
+				<button type="button" id="mic" class="icon-button quiet mic hidden" aria-label="Talk to text" title="Talk to text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><path d="M12 17v4"></path></svg></button>
 				<button type="submit" class="icon-button" aria-label="Send">&uarr;</button>
 			</form>
+			<p id="composer-note" class="composer-note hidden" role="status"></p>
 		</div></div>
 	</section>
 	<p id="status-line" class="fail-line"></p>
@@ -193,7 +241,22 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 (function () {
 	var base = location.pathname.replace(/[^/]*$/, "");
 	var views = { pair: el("pair-view"), list: el("list-view"), chat: el("chat-view") };
-	var state = { chatId: "", cursor: 0, messages: [], working: false, autoApprove: null, meta: null, timer: null, listTimer: null, epoch: 0, sending: 0 };
+	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [] };
+	// What the page says while the relay does not have the open chat: it is not shared.
+	var NOT_SHARED_NOTE = "This chat isn't shared right now.";
+	var NO_LONGER_SHARED_NOTE = "That chat is no longer shared.";
+	// Every this many polls that bring nothing, the page asks for the chat's current position, to find
+	// a chat whose numbering started over below its own cursor, from which no event can reach it.
+	var STARTED_OVER_CHECK_EVERY = 5;
+	// The browser's own speech recognition, where it has one; the microphone is not shown where it does not.
+	var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+	// Listening that hears nothing for this long stops and says so, as a browser listening to the wrong
+	// microphone hears nothing and reports nothing.
+	var NO_SPEECH_MS = 10000;
+	var NO_SPEECH_NOTE = "No speech heard. Check which microphone your browser is using.";
+	var listen = { recognizer: null, base: "", heard: "", timer: null };
+	// iOS Safari's largest canvas, in pixels; a photo past it is drawn smaller before it is shrunk.
+	var CANVAS_MAX_PIXELS = 16777216;
 	var RING_CIRCUMFERENCE = 2 * Math.PI * 15.5;
 	var AUTO_ACTIONS = [
 		{ id: "readFiles", label: "Read" },
@@ -207,6 +270,11 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 	// This chat display code's version and the extension's icon, written in by the extension; the
 	// index.php version and where this code came from, written in by the relay as it serves the page.
 	var DISPLAY_CODE_VERSION = "__CC_RELAY_VERSION__";
+	var DISPLAY_SENT_AT = "__CC_SENT_AT__";
+	// Cline Cubed: the label of this code, written in by the extension when it sends the code. It goes in
+	// the page's request for the chat whole, so the extension knows which code is asking, and an update
+	// carrying another label makes the page reload (see reloadForNewCode).
+	var DISPLAY_LABEL = "__CC_DISPLAY_LABEL__";
 	var BRAND_ICON = "__CC_BRAND_ICON__";
 	var INSTALLED_BASE_VERSION = "__CC_INSTALLED_BASE__";
 	var DISPLAY_SOURCE = "__CC_DISPLAY_SOURCE__";
@@ -254,6 +322,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 	function stopTimers() {
 		if (state.timer) { clearTimeout(state.timer); state.timer = null; }
 		if (state.listTimer) { clearTimeout(state.listTimer); state.listTimer = null; }
+		state.listEditing = null;
 		state.epoch++;
 	}
 
@@ -271,6 +340,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 				}
 				return;
 			}
+			startPresence();
 			if (hash.indexOf("session_") === 0) {
 				openChat(hash.slice(8));
 			} else {
@@ -287,37 +357,184 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		}).catch(function (error) { el("pair-error").textContent = error.message; });
 	}
 
+	/**
+	 * While the page is open and paired, it writes its own record to the relay's presence store, at once
+	 * and then every minute, so Cline Cubed can show which devices are there now. A relay without
+	 * stores refuses it, and the page stops trying.
+	 */
+	var PRESENCE_EVERY_MS = 60000;
+	var presence = { timer: null, stopped: false, started: false };
+	function presenceBeat() {
+		api("store/presence/me", { method: "POST", body: { value: {} } }).catch(function (error) {
+			if (error && (error.code === "unknown_route" || error.code === "store_not_found")) {
+				presence.stopped = true;
+				if (presence.timer) { clearTimeout(presence.timer); }
+				presence.timer = null;
+			}
+		});
+	}
+	/** While the tab is hidden the beat schedules nothing; showing the tab again beats at once and resumes. */
+	function schedulePresence() {
+		if (presence.timer || presence.stopped || document.visibilityState === "hidden") { return; }
+		presence.timer = setTimeout(function () {
+			presence.timer = null;
+			if (presence.stopped || document.visibilityState === "hidden") { return; }
+			presenceBeat();
+			schedulePresence();
+		}, PRESENCE_EVERY_MS);
+	}
+	function startPresence() {
+		if (presence.started || presence.stopped) { return; }
+		presence.started = true;
+		if (document.visibilityState !== "hidden") { presenceBeat(); }
+		schedulePresence();
+	}
+
+	/**
+	 * The shared chats, each with its id, name and whether it is working: from the relay's chats store,
+	 * which Cline Cubed keeps, or from the relay's own list where the relay has no stores.
+	 */
+	function loadChats() {
+		var listed = function () { return api("chats").then(function (body) { return body.chats || []; }); };
+		return api("store/chats").then(function (body) {
+			if (!body || !body.records) { return listed(); }
+			return Object.keys(body.records).map(function (id) {
+				var value = body.records[id].value || {};
+				return { id: id, name: value.name || "", working: !!value.working };
+			});
+		}, listed);
+	}
+
 	function showList() {
 		show("list");
 		var epoch = state.epoch;
-		api("chats").then(function (body) {
+		loadChats().then(function (chats) {
 			if (epoch !== state.epoch) { return; }
+			// While a chat is being renamed here, the list is left as it is until Save or Cancel.
+			if (state.listEditing) {
+				listLater(epoch);
+				return;
+			}
 			var list = el("chat-list");
 			list.textContent = "";
-			(body.chats || []).forEach(function (chat) {
+			chats.forEach(function (chat) {
 				var link = document.createElement("a");
 				link.className = "card chat-link";
 				link.href = "#session_" + chat.id;
 				var name = document.createElement("span");
+				name.className = "chat-name";
 				name.textContent = chat.name || "Untitled chat";
 				var pill = document.createElement("span");
 				pill.className = "pill";
 				pill.textContent = chat.working ? "Working" : "";
+				var edit = document.createElement("button");
+				edit.type = "button";
+				edit.className = "icon-button edit-name";
+				edit.setAttribute("aria-label", "Rename Chat");
+				edit.textContent = "✎";
+				edit.onclick = function (event) {
+					event.preventDefault();
+					event.stopPropagation();
+					renameFromList(link, chat);
+				};
 				link.appendChild(name);
 				link.appendChild(pill);
+				link.appendChild(edit);
 				list.appendChild(link);
 			});
-			el("list-empty").classList.toggle("hidden", (body.chats || []).length > 0);
-			state.listTimer = setTimeout(function () { if (epoch === state.epoch) { showList(); } }, 5000);
+			el("list-empty").classList.toggle("hidden", chats.length > 0);
+			listLater(epoch);
 		}).catch(handleFailure);
+	}
+
+	/** The list again in 5 seconds; a hidden tab schedules nothing, and showing it again refreshes at once. */
+	function listLater(epoch) {
+		if (document.visibilityState === "hidden") { return; }
+		state.listTimer = setTimeout(function () {
+			if (epoch === state.epoch && document.visibilityState !== "hidden") { showList(); }
+		}, 5000);
+	}
+
+	// Turns a chat's card into a name box. Save sends that chat the rename the chat view sends.
+	function renameFromList(card, chat) {
+		state.listEditing = chat.id;
+		var form = document.createElement("form");
+		form.className = "card chat-rename";
+		var input = document.createElement("input");
+		input.setAttribute("aria-label", "Chat name");
+		input.value = chat.name || "";
+		var save = document.createElement("button");
+		save.type = "submit";
+		save.textContent = "Save";
+		var cancel = document.createElement("button");
+		cancel.type = "button";
+		cancel.textContent = "Cancel";
+		var done = function () {
+			state.listEditing = null;
+			if (state.listTimer) { clearTimeout(state.listTimer); state.listTimer = null; }
+			showList();
+		};
+		cancel.onclick = done;
+		form.onsubmit = function (event) {
+			event.preventDefault();
+			var name = input.value.trim();
+			api("session/" + chat.id + "/inbound", {
+				method: "POST",
+				body: { events: [{ kind: "rename", payload: { name: name }, sentAt: Date.now() }] }
+			}).then(done).catch(function (error) {
+				state.listEditing = null;
+				handleFailure(error);
+			});
+		};
+		form.appendChild(input);
+		form.appendChild(save);
+		form.appendChild(cancel);
+		card.replaceWith(form);
+		input.focus();
+	}
+
+	/** Shows a line above the list of shared chats; "" hides it. */
+	function setListNote(text) {
+		el("list-note").textContent = text || "";
+		el("list-note").classList.toggle("hidden", !text);
+	}
+
+	/**
+	 * The open chat is no longer shared: the page stops asking for it, clears what it showed of it, and
+	 * goes back to the list of shared chats, which no longer lists it. A chat that is not shared is never
+	 * left readable on a device.
+	 */
+	function leaveUnsharedChat() {
+		stopTimers();
+		closeSheet();
+		stopListening("");
+		clearAttachments();
+		setComposerNote("");
+		setStatus("");
+		state.chatId = "";
+		state.messages = [];
+		state.meta = null;
+		state.working = false;
+		el("chat-title").textContent = "";
+		el("chat-folder").textContent = "";
+		el("messages").textContent = "";
+		if (location.hash) { history.replaceState(null, "", location.pathname + location.search); }
+		setListNote(NO_LONGER_SHARED_NOTE);
+		showList();
 	}
 
 	function handleFailure(error) {
 		if (error && error.code === "not_paired") { route(); return; }
+		if (error && error.code === "session_not_found") {
+			if (state.chatId && !views.chat.classList.contains("hidden")) { leaveUnsharedChat(); return; }
+			setStatus(NOT_SHARED_NOTE);
+			return;
+		}
 		setStatus(error.message);
 	}
 
 	function openChat(chatId) {
+		setListNote("");
 		show("chat");
 		pending = { auto: {}, decision: null, rename: null, compact: null };
 		state.meta = null;
@@ -328,13 +545,84 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		el("chat-title").textContent = "";
 		el("chat-folder").textContent = "";
 		el("messages").textContent = "";
+		stopListening("");
+		clearAttachments();
+		setComposerNote("");
 		render();
 		var epoch = state.epoch;
-		api("session/" + chatId + "/outbound", {}, "&cursor=latest").then(function (body) {
+		state.gone = false;
+		state.stamp = "";
+		askWhole(epoch).then(function () {
+			if (epoch !== state.epoch) { return; }
+			poll(epoch);
+		}).catch(handleFailure);
+	}
+
+	/**
+	 * Takes the chat's current position from the relay, and asks Cline Cubed for the chat whole, which
+	 * arrives as the queue's next event. Opening a chat does this, and so does the page whenever what it
+	 * holds no longer follows from what Cline Cubed will send: the chat's stamp changed, the relay did
+	 * not have the chat and has it again, or its numbering started over below where the page had read.
+	 */
+	function askWhole(epoch) {
+		return api("session/" + state.chatId + "/outbound", {}, "&cursor=latest").then(function (body) {
 			if (epoch !== state.epoch) { return; }
 			state.cursor = body.cursor || 0;
-			return send({ kind: "sync", payload: {} }).then(function () { poll(epoch); resyncLater(epoch); });
-		}).catch(handleFailure);
+			state.emptyPolls = 0;
+			return send({ kind: "sync", payload: { label: DISPLAY_LABEL } });
+		});
+	}
+
+	/**
+	 * Cline Cubed: an update or snapshot carries the label of the code the extension last sent. A page
+	 * running other code reloads itself to take the new code, once per label: the label reloaded for is
+	 * kept in sessionStorage, so a load that still comes back with old code (a relay that did not keep
+	 * the new code, or no storage) cannot reload again and again.
+	 */
+	function reloadForNewCode(events) {
+		for (var i = 0; i < events.length; i++) {
+			var label = events[i].payload && events[i].payload.label;
+			if ((events[i].kind !== "update" && events[i].kind !== "snapshot") || typeof label !== "string" || !label || label === DISPLAY_LABEL) { continue; }
+			try {
+				if (window.sessionStorage.getItem("cc-reloaded-for") === label) { return false; }
+				window.sessionStorage.setItem("cc-reloaded-for", label);
+			} catch (error) {
+				return false;
+			}
+			window.location.reload();
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Cline Cubed puts a chat's stamp in what it sends, and changes it whenever it starts its record of
+	 * the chat afresh (it started again, or the chat was shared again). The chat whole sets the page's
+	 * stamp. Any other event carrying a different one means the page's copy is from before that, and
+	 * this answers true so the page asks for the chat whole.
+	 */
+	function stampChanged(events) {
+		for (var i = 0; i < events.length; i++) {
+			var stamp = events[i].payload && events[i].payload.stamp;
+			if (typeof stamp !== "string" || !stamp) { continue; }
+			if (events[i].kind === "snapshot" || !state.stamp) { state.stamp = stamp; continue; }
+			if (stamp !== state.stamp) { state.stamp = stamp; return true; }
+		}
+		return false;
+	}
+
+	/** A current position below the page's own means the chat's numbering started over, and no event can tell it so. */
+	function checkStartedOver(epoch) {
+		return api("session/" + state.chatId + "/outbound", {}, "&cursor=latest").then(function (body) {
+			if (epoch !== state.epoch) { return; }
+			if ((body.cursor || 0) < state.cursor) { return askWhole(epoch); }
+		});
+	}
+
+	function nextPoll(epoch, ms) {
+		// A hidden tab schedules nothing; showing it again polls at once (the visibilitychange listener below).
+		if (epoch !== state.epoch || document.visibilityState === "hidden") { return; }
+		state.timer = setTimeout(function () { poll(epoch); }, ms !== undefined ? ms : (Date.now() < (state.fastUntil || 0) ? 330 : 1500));
 	}
 
 	function send(event) {
@@ -346,33 +634,48 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		// One poll at a time per open chat; a poll still running for a chat that was closed does not block the next one.
 		if (epoch !== state.epoch || (state.polling && state.pollingEpoch === epoch)) { return; }
 		if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+		if (document.visibilityState === "hidden") { return; }
 		state.polling = true;
 		state.pollingEpoch = epoch;
 		api("session/" + state.chatId + "/outbound", {}, "&cursor=" + state.cursor).then(function (body) {
 			if (state.pollingEpoch === epoch) { state.polling = false; }
 			if (epoch !== state.epoch) { return; }
-			state.cursor = body.cursor || state.cursor;
 			var events = body.events || [];
+			// Cline Cubed: a reload that does not happen leaves the page working on, so polling goes on.
+			reloadForNewCode(events);
+			// The relay did not have the chat and has it again, so its record was made anew; or an event
+			// carries a stamp other than the page's own. Either way the page asks for the chat whole, as on
+			// opening it, and takes nothing from this answer.
+			var again = state.gone;
+			if (again) { state.gone = false; setStatus(""); }
+			if (again || stampChanged(events)) {
+				return askWhole(epoch).then(function () { nextPoll(epoch); });
+			}
+			state.cursor = body.cursor || state.cursor;
 			events.forEach(apply);
+			// A message grew by text the page does not hold the start of: ask for the chat whole.
+			if (state.wholeNeeded) {
+				state.wholeNeeded = false;
+				return askWhole(epoch).then(function () { nextPoll(epoch); });
+			}
 			if (!hasPending()) { setStatus(""); }
 			var expired = settlePending();
 			if (events.length || expired || hasPending()) { render(); }
+			if (!events.length) {
+				state.emptyPolls += 1;
+				if (state.emptyPolls % STARTED_OVER_CHECK_EVERY === 0) {
+					return checkStartedOver(epoch).then(function () { nextPoll(epoch); });
+				}
+			}
 			// For a few seconds after a tap the page checks every third of a second, so the answer shows sooner.
-			state.timer = setTimeout(function () { poll(epoch); }, Date.now() < (state.fastUntil || 0) ? 330 : 1500);
+			nextPoll(epoch);
 		}).catch(function (error) {
 			if (state.pollingEpoch === epoch) { state.polling = false; }
 			if (epoch !== state.epoch) { return; }
+			if (error && error.code === "session_not_found") { handleFailure(error); return; }
 			handleFailure(error);
-			state.timer = setTimeout(function () { poll(epoch); }, 5000);
+			nextPoll(epoch, 5000);
 		});
-	}
-
-	/** A fresh full copy of the open chat every minute, so a gap of any cause closes on its own. */
-	function resyncLater(epoch) {
-		setTimeout(function () {
-			if (epoch !== state.epoch) { return; }
-			send({ kind: "sync", payload: {} }).catch(function () {}).then(function () { resyncLater(epoch); });
-		}, 60000);
 	}
 
 	/** Checks quickly for a few seconds, starting now. */
@@ -466,6 +769,17 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			(payload.messages || []).forEach(function (message) {
 				var index = -1;
 				for (var i = 0; i < state.messages.length; i++) { if (state.messages[i].ts === message.ts) { index = i; break; } }
+				if (message.append !== undefined) {
+					// A message that only grew: the added text goes onto the text held for that ts, if the page
+					// holds exactly the text it was added to. Anything else (an update missed, or delivered
+					// twice) is not guessed at; the page asks for the chat whole.
+					if (index === -1 || String(state.messages[index].text || "").length !== message.from) { state.wholeNeeded = true; return; }
+					var grown = {};
+					Object.keys(message).forEach(function (key) { if (key !== "append" && key !== "from") { grown[key] = message[key]; } });
+					grown.text = String(state.messages[index].text || "") + message.append;
+					state.messages[index] = grown;
+					return;
+				}
 				if (index === -1) { state.messages.push(message); } else { state.messages[index] = message; }
 			});
 			// The chat's own order: anything not in it is gone from the chat, and is dropped here too.
@@ -490,7 +804,8 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			pending.compact = null;
 			sheet.note = payload.text || "";
 			sheet.noteWait = false;
-			if (!sheet.open) { setStatus(payload.text || ""); }
+			// Shown under the composer, where a person who just sent a message is looking.
+			if (!sheet.open) { setComposerNote(payload.text || ""); }
 		} else if (event.kind === "messages") {
 			(payload.messages || []).forEach(function (message) {
 				var index = -1;
@@ -633,13 +948,16 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			if (!group) { group = { type: "group", key: step.key, steps: [] }; items.push(group); }
 			group.steps.push(step);
 		}
-		function reply(kind, text) {
+		// at: when the message was made (Unix ms), shown as the reply's time; absent for a message
+		// from an older chat's history, which then shows no time.
+		function reply(kind, text, at) {
 			group = null;
-			if (String(text).trim()) { items.push({ type: "reply", kind: kind, text: text }); }
+			if (String(text).trim()) { items.push({ type: "reply", kind: kind, text: text, at: at }); }
 		}
 		state.messages.forEach(function (message) {
 			var text = message.text || "";
-			var images = message.hasImages ? "\n[image]" : "";
+			var imageCount = message.imageCount || (message.hasImages ? 1 : 0);
+			var images = imageCount > 1 ? "\n[" + imageCount + " images]" : imageCount === 1 ? "\n[image]" : "";
 			if (message.ts === pendingTs) {
 				group = null;
 				var waiting = message.ask === "command"
@@ -650,10 +968,13 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 				return;
 			}
 			if (message.type === "say") {
-				if (message.say === "user_feedback" || message.say === "task") { reply("you", text + images); return; }
-				if (message.say === "text") { reply("model", text + images); return; }
-				if (message.say === "completion_result") { reply("done", text); return; }
+				if (message.say === "user_feedback" || message.say === "task") { reply("you", text + images, message.createdAt); return; }
+				if (message.say === "text") { reply("model", text + images, message.createdAt); return; }
+				// A reply in Plan mode is plan_completion_result; in Act mode, completion_result.
+				if (message.say === "completion_result" || message.say === "plan_completion_result") { reply("done", text, message.createdAt); return; }
 				if (message.say === "error") { reply("error", text); return; }
+				// Information, not a problem: a quiet line, never drawn as an error.
+				if (message.say === "notice") { reply("notice", text); return; }
 				if (message.say === "command") {
 					lastCommand = commandStep(message);
 					addStep(lastCommand);
@@ -683,7 +1004,14 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			}
 			if (message.ask === "followup" || message.ask === "plan_mode_respond") {
 				var parsed = parseJson(text);
-				reply("model", parsed ? (parsed.question || parsed.response || text) : text);
+				reply("model", parsed ? (parsed.question || parsed.response || text) : text, message.createdAt);
+				// The question's choices, as VS Code shows them, while it is still the chat's last message and
+				// so still waiting for an answer.
+				var choices = parsed && Array.isArray(parsed.options) ? parsed.options.filter(function (option) { return typeof option === "string" && option.trim(); }) : [];
+				if (choices.length && last && last.ts === message.ts && !message.partial && !parsed.selected) {
+					group = null;
+					items.push({ type: "choices", options: choices });
+				}
 				return;
 			}
 			if (message.ask === "api_req_failed") { reply("error", text || "The request to the model failed."); }
@@ -708,6 +1036,69 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		return label.charAt(0).toUpperCase() + label.slice(1);
 	}
 
+	/**
+	 * A message's time in the four pieces VS Code's label uses (messageTimePieces in its chat), in
+	 * the same en-US format and this device's time zone: "Nov 29, 2026, " + "7:57" + ":05.803" +
+	 * " PM". The short time is the second and fourth pieces; null for a message with no time.
+	 */
+	function timePieces(at) {
+		if (typeof at !== "number" || !isFinite(at) || at <= 0) { return null; }
+		var parts = new Intl.DateTimeFormat("en-US", {
+			month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
+			second: "2-digit", fractionalSecondDigits: 3, hour12: true
+		}).formatToParts(new Date(at));
+		var pieces = { date: "", hourMinute: "", secondsMs: "", tail: "" };
+		var stage = "date";
+		parts.forEach(function (part) {
+			if (part.type === "hour") {
+				stage = "hourMinute";
+			} else if (part.type === "dayPeriod") {
+				stage = "tail";
+				// The space before AM/PM (often a narrow no-break space) belongs to the short time.
+				var trailing = pieces.secondsMs.match(/\s+$/);
+				if (trailing) {
+					pieces.secondsMs = pieces.secondsMs.slice(0, -trailing[0].length);
+					pieces.tail = trailing[0];
+				}
+			}
+			if (stage === "date") { pieces.date += part.value; }
+			else if (stage === "hourMinute") {
+				pieces.hourMinute += part.value;
+				if (part.type === "minute") { stage = "secondsMs"; }
+			}
+			else if (stage === "secondsMs") { pieces.secondsMs += part.value; }
+			else { pieces.tail += part.value; }
+		});
+		return pieces;
+	}
+
+	/**
+	 * A message's time label, as VS Code draws it: the short time, with the date and the seconds
+	 * and milliseconds always present but drawn at no size until it expands. A pointer resting on
+	 * it expands it; on a phone, which has no hover, a tap expands it and another tap shrinks it.
+	 */
+	function timeLabel(at) {
+		var pieces = timePieces(at);
+		if (!pieces) { return null; }
+		var label = document.createElement("div");
+		label.className = "msg-time";
+		function detail(text) {
+			var span = document.createElement("span");
+			span.className = "msg-time-detail";
+			span.textContent = text;
+			return span;
+		}
+		label.appendChild(detail(pieces.date));
+		label.appendChild(document.createTextNode(pieces.hourMinute));
+		label.appendChild(detail(pieces.secondsMs));
+		label.appendChild(document.createTextNode(pieces.tail));
+		label.onclick = function (event) {
+			event.stopPropagation();
+			label.classList.toggle("open");
+		};
+		return label;
+	}
+
 	function render() {
 		var box = el("messages");
 		var nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
@@ -723,7 +1114,28 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 					node.className = "reply md " + item.kind;
 					renderMarkdown(node, item.text);
 				}
+				var stamp = timeLabel(item.at);
+				if (stamp) { node.insertBefore(stamp, node.firstChild); }
 				box.appendChild(node);
+			} else if (item.type === "choices") {
+				// A tap answers as a tap in VS Code does: the option's text, with anything typed in the box
+				// after it, sent the way a typed message goes.
+				var list = document.createElement("div");
+				list.className = "choices";
+				item.options.forEach(function (option) {
+					var choice = document.createElement("button");
+					choice.type = "button";
+					choice.className = "choice";
+					choice.textContent = option;
+					choice.onclick = function () {
+						var input = el("message-input");
+						var typed = input.value.trim();
+						input.value = option + (typed ? ": " + typed : "");
+						el("composer").dispatchEvent(new Event("submit", { cancelable: true }));
+					};
+					list.appendChild(choice);
+				});
+				box.appendChild(list);
 			} else if (item.type === "group") {
 				var row = document.createElement("button");
 				row.type = "button";
@@ -782,6 +1194,18 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		var suggestion = shownSuggestion();
 		el("message-input").placeholder = suggestion || "Message this chat";
 		el("suggestion-tab").classList.toggle("hidden", !suggestion);
+		fitBox();
+	}
+
+	/**
+	 * The message box as tall as its text: one line when empty, level with the buttons beside it, and
+	 * taller with each line, up to its largest height, past which it scrolls. Called wherever the box's
+	 * text changes, typed or not.
+	 */
+	function fitBox() {
+		var box = el("message-input");
+		box.style.height = "auto";
+		box.style.height = box.scrollHeight + "px";
 	}
 
 	/** Puts the suggested reply in the box, as text to edit or send; nothing is sent. */
@@ -1002,6 +1426,32 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		if (lastCommand) { box.appendChild(copySection("Command", lastCommand.command)); }
 	}
 
+	// The chat's whole name and folder, which the top of the chat view cuts short, with Rename Chat.
+	function renderNameSheet(box) {
+		box.appendChild(sheetHead("✕", "Close", closeSheet, "Chat"));
+		var body = document.createElement("div");
+		body.className = "name-sheet";
+		var name = document.createElement("div");
+		name.className = "whole-name";
+		name.id = "whole-name";
+		name.textContent = el("chat-title").textContent;
+		var folder = document.createElement("div");
+		folder.className = "folder";
+		folder.textContent = el("chat-folder").textContent;
+		var rename = document.createElement("button");
+		rename.type = "button";
+		rename.id = "name-sheet-rename";
+		rename.textContent = "Rename Chat";
+		rename.onclick = function () {
+			closeSheet();
+			el("rename-button").onclick();
+		};
+		body.appendChild(name);
+		body.appendChild(folder);
+		body.appendChild(rename);
+		box.appendChild(body);
+	}
+
 	function renderAboutSheet(box) {
 		box.appendChild(sheetHead("✕", "Close", closeSheet, ""));
 		var about = document.createElement("div");
@@ -1011,12 +1461,17 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		logo.alt = "Cline Cubed logo";
 		about.appendChild(logo);
 		var source = DISPLAY_SOURCE === "sent" ? "auto-updated by Cline Cubed" : "from the installed base";
-		[
+		var lines = [
 			["name", "Cline Cubed"],
 			["line", "Remote Control Relay"],
 			["version", "Installed base (index.php): v" + INSTALLED_BASE_VERSION],
 			["version", "Chat display code: v" + DISPLAY_CODE_VERSION + " (" + source + ")"]
-		].forEach(function (entry) {
+		];
+		// When Cline Cubed sent this code, in this device's own time zone and date format.
+		if (/^[0-9]+$/.test(DISPLAY_SENT_AT)) {
+			lines.push(["version", "Last updated: " + new Date(Number(DISPLAY_SENT_AT)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })]);
+		}
+		lines.forEach(function (entry) {
 			var line = document.createElement("div");
 			line.className = entry[0];
 			line.textContent = entry[1];
@@ -1118,6 +1573,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 		if (sheet.mode === "context") { renderContextSheet(box); return; }
 		if (sheet.mode === "tasks") { renderTasksSheet(box); return; }
 		if (sheet.mode === "about") { renderAboutSheet(box); return; }
+		if (sheet.mode === "name") { renderNameSheet(box); return; }
 		if (!group) { closeSheet(); return; }
 		var step = null;
 		group.steps.forEach(function (candidate) { if (candidate.key === sheet.stepKey) { step = candidate; } });
@@ -1171,27 +1627,346 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 
 	el("pair-form").onsubmit = function (event) { event.preventDefault(); pair(); };
 
+	/** One line under the composer: a failure in red, or with wait set, progress in the muted color. */
+	function setComposerNote(text, wait) {
+		var note = el("composer-note");
+		note.textContent = text || "";
+		note.classList.toggle("wait", Boolean(wait));
+		note.classList.toggle("hidden", !text);
+	}
+
+	/** The microphone where the browser can listen, and its listening state. */
+	function renderComposerButtons() {
+		el("mic").classList.toggle("hidden", !Recognition);
+		el("mic").classList.toggle("listening", Boolean(listen.recognizer));
+		el("mic").setAttribute("aria-label", listen.recognizer ? "Stop talk to text" : "Talk to text");
+	}
+
+	// ---- Images ------------------------------------------------------------------------------------
+
+	function renderAttachments() {
+		var box = el("attachments");
+		box.textContent = "";
+		state.attachments.forEach(function (item) {
+			var thumb = document.createElement("div");
+			thumb.className = "thumb";
+			var img = document.createElement("img");
+			img.src = item.url;
+			img.alt = item.file.name || "Image";
+			var remove = document.createElement("button");
+			remove.type = "button";
+			remove.textContent = "×";
+			remove.setAttribute("aria-label", "Remove this image");
+			remove.onclick = function () {
+				URL.revokeObjectURL(item.url);
+				state.attachments = state.attachments.filter(function (other) { return other !== item; });
+				renderAttachments();
+			};
+			thumb.appendChild(img);
+			thumb.appendChild(remove);
+			box.appendChild(thumb);
+		});
+		box.classList.toggle("hidden", state.attachments.length === 0);
+		document.body.classList.toggle("has-attachments", state.attachments.length > 0);
+	}
+
+	function clearAttachments() {
+		state.attachments.forEach(function (item) { URL.revokeObjectURL(item.url); });
+		state.attachments = [];
+		renderAttachments();
+	}
+
+	/** The most images one message takes, as the chat reports it; until it has, the chat checks on arrival. */
+	function maxImages() {
+		var images = state.meta && state.meta.images;
+		return images && images.maxPerMessage ? images.maxPerMessage : Infinity;
+	}
+
+	function addAttachments(fileList) {
+		var files = Array.prototype.filter.call(fileList || [], function (file) { return /^image\//.test(file.type); });
+		if (!files.length) { return; }
+		var room = Math.max(0, maxImages() - state.attachments.length);
+		files.slice(0, room).forEach(function (file) {
+			state.attachments.push({ file: file, url: URL.createObjectURL(file) });
+		});
+		setComposerNote(files.length > room ? "A message takes at most " + maxImages() + " images; " + (files.length - room) + " were not added." : "");
+		renderAttachments();
+	}
+
+	/**
+	 * The largest each image may be, in bytes, for a message carrying this many: within the chat's own
+	 * limits from Settings (each image, encoded and decoded, and all of the message's images together),
+	 * so the chat takes every one as a picture, and within what the relay's server takes in one request,
+	 * where the relay reports its server. 0 when nothing limits it. A post the server still cannot
+	 * take is retried smaller (sendImage).
+	 */
+	function imageTarget(count) {
+		var limits = [];
+		var chat = state.meta && state.meta.images;
+		if (chat) {
+			// The chat counts an image's encoded size in base64, four bytes for every three.
+			if (chat.maxImageEncodedBytes) { limits.push(Math.floor(chat.maxImageEncodedBytes * 3 / 4)); }
+			// Each image goes to the relay in its own request, also in base64.
+			if (chat.relayRequestBytes) { limits.push(Math.floor(chat.relayRequestBytes * 3 / 4)); }
+			if (chat.maxImageDecodedBytes) { limits.push(chat.maxImageDecodedBytes); }
+			if (chat.maxTotalBytes) { limits.push(Math.floor(chat.maxTotalBytes * 3 / 4 / Math.max(count, 1))); }
+		}
+		return limits.length ? Math.min.apply(null, limits) : 0;
+	}
+
+	function loadImage(file) {
+		return new Promise(function (resolve, reject) {
+			var url = URL.createObjectURL(file);
+			var img = new Image();
+			img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+			img.onerror = function () {
+				URL.revokeObjectURL(url);
+				reject(new Error("This browser cannot open " + (file.name || "this image") + "."));
+			};
+			img.src = url;
+		});
+	}
+
+	function toJpeg(img, scale, quality) {
+		return new Promise(function (resolve, reject) {
+			var canvas = document.createElement("canvas");
+			canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+			canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+			var context = canvas.getContext("2d");
+			// A transparent image would turn black as JPEG, so it is laid on white.
+			context.fillStyle = "#fff";
+			context.fillRect(0, 0, canvas.width, canvas.height);
+			context.drawImage(img, 0, 0, canvas.width, canvas.height);
+			canvas.toBlob(function (blob) {
+				if (blob) { resolve(blob); } else { reject(new Error("The image could not be prepared for sending.")); }
+			}, "image/jpeg", quality);
+		});
+	}
+
+	/**
+	 * The image redrawn as JPEG within the target: lower quality first, then smaller. Every image is
+	 * redrawn, which also turns HEIC into JPEG and leaves out the photo's location and camera details.
+	 */
+	function shrink(file, target) {
+		return loadImage(file).then(function (img) {
+			var pixels = img.naturalWidth * img.naturalHeight;
+			var scale = pixels > CANVAS_MAX_PIXELS ? Math.sqrt(CANVAS_MAX_PIXELS / pixels) : 1;
+			var quality = 0.9;
+			var tries = 0;
+			function attempt() {
+				return toJpeg(img, scale, quality).then(function (blob) {
+					if (!target || blob.size <= target) { return blob; }
+					tries++;
+					if (tries >= 12) { throw new Error("The image could not be made small enough to send."); }
+					if (quality > 0.7) {
+						quality = Math.round((quality - 0.1) * 10) / 10;
+					} else {
+						scale = scale * Math.max(0.5, Math.sqrt(target / blob.size) * 0.95);
+					}
+					return attempt();
+				});
+			}
+			return attempt();
+		});
+	}
+
+	function base64Of(blob) {
+		return new Promise(function (resolve, reject) {
+			var reader = new FileReader();
+			reader.onload = function () { resolve(String(reader.result).replace(/^data:[^,]*,/, "")); };
+			reader.onerror = function () { reject(new Error("The image could not be read for sending.")); };
+			reader.readAsDataURL(blob);
+		});
+	}
+
+	function newImageId() {
+		var bytes = new Uint8Array(16);
+		crypto.getRandomValues(bytes);
+		return Array.prototype.map.call(bytes, function (byte) { return (byte < 16 ? "0" : "") + byte.toString(16); }).join("");
+	}
+
+	function tooLarge() {
+		var failure = new Error("The image is larger than the relay's server accepts.");
+		failure.code = "image_too_large";
+		return failure;
+	}
+
+	/**
+	 * Sends one image into this chat as its own event, through the same queue as every message, so every
+	 * installed relay carries it, and answers its id. A server that cannot take the request answers 413,
+	 * or empties it before the relay reads it, and then the relay takes nothing: both are too large.
+	 */
+	function postImage(blob) {
+		var imageId = newImageId();
+		return base64Of(blob).then(function (data) {
+			var event = { kind: "image", payload: { imageId: imageId, mime: "image/jpeg", data: data }, sentAt: Date.now() };
+			return fetch(base + "index.php?route=" + encodeURIComponent("session/" + state.chatId + "/inbound"), {
+				method: "POST",
+				credentials: "same-origin",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ events: [event] })
+			});
+		}).then(function (response) {
+			if (response.status === 413) { throw tooLarge(); }
+			var type = response.headers.get("content-type") || "";
+			if (type.indexOf("application/json") === -1) {
+				throw new Error("The host answered with a verification page instead of the relay. Reload this page.");
+			}
+			return response.json().then(function (body) {
+				if (!response.ok) {
+					var failure = new Error(body.hint || body.error || ("HTTP " + response.status));
+					failure.code = body.error || "";
+					throw failure;
+				}
+				if (body.accepted !== 1) { throw tooLarge(); }
+				return imageId;
+			});
+		});
+	}
+
+	/** Shrinks and sends one image; when it is still too large for the server, once more at half the size. */
+	function sendImage(file, target) {
+		return shrink(file, target).then(function (blob) {
+			return postImage(blob).catch(function (error) {
+				if (error.code !== "image_too_large") { throw error; }
+				// Half of what was refused: the image as sent, which can be smaller than the target.
+				return shrink(file, Math.floor(Math.min(target || blob.size, blob.size) / 2)).then(postImage);
+			});
+		});
+	}
+
+	el("attach").onclick = function () { el("attach-input").click(); };
+	el("attach-input").onchange = function () {
+		addAttachments(el("attach-input").files);
+		el("attach-input").value = "";
+	};
+	el("message-input").addEventListener("paste", function (event) {
+		var files = event.clipboardData && event.clipboardData.files;
+		if (files && Array.prototype.some.call(files, function (file) { return /^image\//.test(file.type); })) {
+			event.preventDefault();
+			addAttachments(files);
+		}
+	});
+	el("composer").addEventListener("dragover", function (event) { event.preventDefault(); });
+	el("composer").addEventListener("drop", function (event) {
+		event.preventDefault();
+		addAttachments(event.dataTransfer && event.dataTransfer.files);
+	});
+
+	// ---- Talk to text ------------------------------------------------------------------------------
+
+	var SPEECH_ERRORS = {
+		"not-allowed": "The microphone is not allowed for this page. Allow it in your browser's settings for this site.",
+		"service-not-allowed": "Talk to text is not allowed in this browser. Check its settings for speech recognition.",
+		"audio-capture": "No microphone was found.",
+		"network": "Talk to text needs a network connection.",
+		"no-speech": NO_SPEECH_NOTE
+	};
+
+	function stopListening(note) {
+		var recognizer = listen.recognizer;
+		listen.recognizer = null;
+		if (listen.timer) { clearTimeout(listen.timer); listen.timer = null; }
+		if (recognizer) {
+			try { recognizer.stop(); } catch (error) {}
+		}
+		if (note) { setComposerNote(note); }
+		renderComposerButtons();
+	}
+
+	/** Listens, putting the words in the box as they are spoken, after anything already typed. */
+	function startListening() {
+		var input = el("message-input");
+		var recognizer;
+		try {
+			recognizer = new Recognition();
+		} catch (error) {
+			setComposerNote("Talk to text could not start in this browser.");
+			return;
+		}
+		recognizer.continuous = true;
+		recognizer.interimResults = true;
+		recognizer.lang = navigator.language || "en-US";
+		listen.recognizer = recognizer;
+		listen.base = input.value && !/\s$/.test(input.value) ? input.value + " " : input.value;
+		listen.heard = "";
+		setComposerNote("");
+		recognizer.onresult = function (event) {
+			if (listen.recognizer !== recognizer) { return; }
+			var interim = "";
+			for (var i = event.resultIndex; i < event.results.length; i++) {
+				var words = event.results[i][0].transcript;
+				if (event.results[i].isFinal) { listen.heard += words; } else { interim += words; }
+			}
+			if ((listen.heard + interim).trim() && listen.timer) { clearTimeout(listen.timer); listen.timer = null; }
+			input.value = listen.base + listen.heard + interim;
+			renderSuggestion();
+		};
+		recognizer.onerror = function (event) {
+			if (listen.recognizer !== recognizer) { return; }
+			stopListening(event.error === "aborted" ? "" : (SPEECH_ERRORS[event.error] || "Talk to text stopped (" + event.error + ")."));
+		};
+		recognizer.onend = function () { if (listen.recognizer === recognizer) { stopListening(""); } };
+		listen.timer = setTimeout(function () {
+			if (listen.recognizer === recognizer) { stopListening(NO_SPEECH_NOTE); }
+		}, NO_SPEECH_MS);
+		try {
+			recognizer.start();
+		} catch (error) {
+			stopListening("Talk to text could not start: " + error.message);
+			return;
+		}
+		renderComposerButtons();
+		input.focus();
+	}
+
+	el("mic").onclick = function () {
+		if (listen.recognizer) { stopListening(""); } else { startListening(); }
+	};
+
+	// ---- Sending -----------------------------------------------------------------------------------
+
 	el("composer").onsubmit = function (event) {
 		event.preventDefault();
+		stopListening("");
 		var input = el("message-input");
 		var text = input.value.trim();
-		if (!text) { return; }
+		var files = state.attachments.slice();
+		if (!text && !files.length) { return; }
 		// Cleared at once, so the next message can be typed while this one is on its way; clearing on
 		// the answer instead wiped whatever had been typed by then.
 		input.value = "";
+		state.attachments = [];
+		renderAttachments();
+		setComposerNote(files.length ? "Sending " + files.length + (files.length === 1 ? " image…" : " images…") : "", true);
 		state.sending++;
 		renderSuggestion();
-		send({ kind: "message", payload: { text: text } }).then(function () {
+		var target = imageTarget(files.length);
+		var imageIds = [];
+		var uploads = Promise.resolve();
+		files.forEach(function (item) {
+			uploads = uploads.then(function () {
+				return sendImage(item.file, target).then(function (imageId) { imageIds.push(imageId); });
+			});
+		});
+		uploads.then(function () {
+			return send({ kind: "message", payload: files.length ? { text: text, imageIds: imageIds } : { text: text } });
+		}).then(function () {
+			files.forEach(function (item) { URL.revokeObjectURL(item.url); });
 			state.sending--;
 			state.working = true;
+			setComposerNote("");
 			render();
 			hurry();
 		}).catch(function (error) {
 			state.sending--;
-			// A message that did not go out comes back, ahead of anything typed since.
+			// A message that did not go out comes back, ahead of anything typed or added since.
 			input.value = input.value ? text + "\n" + input.value : text;
+			state.attachments = files.concat(state.attachments);
+			renderAttachments();
 			renderSuggestion();
-			handleFailure(error);
+			if (error && error.code === "not_paired") { handleFailure(error); return; }
+			setComposerNote("Not sent: " + (error && error.message ? error.message : "the relay did not answer."));
 		});
 	};
 
@@ -1221,6 +1996,10 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 	el("context-bar").onclick = function () { openModeSheet("context"); };
 	el("tasks-button").onclick = function () { openModeSheet("tasks"); };
 	el("about-button").onclick = function () { openModeSheet("about"); };
+	el("chat-titles").onclick = function () { openModeSheet("name"); };
+	el("chat-titles").onkeydown = function (event) {
+		if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openModeSheet("name"); }
+	};
 
 	// The chat's own address, for another paired device.
 	el("copy-link-button").onclick = function () {
@@ -1279,6 +2058,31 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 			handleFailure(error);
 		});
 	};
+
+	/**
+	 * A hidden tab polls nothing, beats nothing and refreshes no chat list. Showing it again asks for the
+	 * chat whole once, which closes any gap from while it was hidden, polls at once, refreshes the chat
+	 * list at once if it is showing, and resumes the presence beat.
+	 */
+	var tab = { wasHidden: false };
+	document.addEventListener("visibilitychange", function () {
+		if (document.visibilityState === "hidden") { tab.wasHidden = true; return; }
+		if (!tab.wasHidden) { return; }
+		tab.wasHidden = false;
+		if (presence.started && !presence.stopped) {
+			if (presence.timer) { clearTimeout(presence.timer); presence.timer = null; }
+			presenceBeat();
+			schedulePresence();
+		}
+		if (state.chatId && !views.chat.classList.contains("hidden")) {
+			send({ kind: "sync", payload: { label: DISPLAY_LABEL } }).catch(function () {});
+			poll(state.epoch);
+		}
+		if (!views.list.classList.contains("hidden")) {
+			if (state.listTimer) { clearTimeout(state.listTimer); state.listTimer = null; }
+			showList();
+		}
+	});
 
 	window.addEventListener("hashchange", route);
 	route();

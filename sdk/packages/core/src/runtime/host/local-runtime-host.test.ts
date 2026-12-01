@@ -371,6 +371,83 @@ describe("LocalRuntimeHost", () => {
 		});
 	});
 
+	it("applies a metadata write to an open session's own copy, so a later git refresh keeps it", async () => {
+		// LOCAL PATCH (2026-11-29): a rename written while the chat is open must reach both places
+		// its name is kept; the git refresh spreads the open session's copy over the saved one.
+		const workspaceRoot = join(isolatedHomeDir, "workspace-rename");
+		mkdirSync(workspaceRoot, { recursive: true });
+		const git = simpleGit({ baseDir: workspaceRoot });
+		await git.init();
+		await git.addConfig("user.email", "test@example.com");
+		await git.addConfig("user.name", "Test");
+		await git.commit("initial", ["--allow-empty"]);
+
+		const sessionsDir = join(isolatedHomeDir, "sessions-rename");
+		const sessionId = "session-rename-both-places";
+		const sessionService = new FileSessionService(sessionsDir);
+		const runtimeBuilder = {
+			build: vi.fn().mockReturnValue({
+				tools: [],
+				shutdown: vi.fn().mockResolvedValue(undefined),
+			}),
+		};
+		let turns = 0;
+		const changeBranch = async () => {
+			turns++;
+			if (turns === 2) {
+				await git.checkoutLocalBranch("feature/after-rename");
+			}
+			return createResult();
+		};
+		const agent = {
+			run: vi.fn(changeBranch),
+			continue: vi.fn(changeBranch),
+			getMessages: vi.fn().mockReturnValue([]),
+			getAgentId: vi.fn().mockReturnValue("agent-rename"),
+			getConversationId: vi.fn().mockReturnValue("conv-rename"),
+			abort: vi.fn(),
+			subscribeEvents: vi.fn().mockReturnValue(() => {}),
+			canStartRun: vi.fn().mockReturnValue(true),
+			shutdown: vi.fn().mockResolvedValue(undefined),
+		};
+		const manager = new RuntimeHostUnderTest({
+			distinctId,
+			sessionService,
+			runtimeBuilder: runtimeBuilder as never,
+			createAgent: () => agent as never,
+		});
+		const result = await manager.startSession(
+			normalizeStartInput({
+				config: createConfig({
+					sessionId,
+					cwd: workspaceRoot,
+					workspaceRoot,
+					enableAgentTeams: false,
+				}),
+				prompt: "the first prompt",
+				interactive: true,
+				sessionMetadata: { customTitle: "Old name" },
+			}),
+		);
+
+		const renamed = await manager.updateSession(sessionId, {
+			metadata: { customTitle: "New name" },
+		});
+		expect(renamed.updated).toBe(true);
+		expect((await manager.getSession(sessionId))?.metadata).toMatchObject({
+			customTitle: "New name",
+		});
+
+		await manager.runTurn({ sessionId, prompt: "change the branch" });
+		const manifest = JSON.parse(
+			readFileSync(result.manifestPath, "utf8"),
+		) as SessionManifest;
+		expect(manifest.metadata).toMatchObject({
+			customTitle: "New name",
+			git: { branch: "feature/after-rename" },
+		});
+	});
+
 	it("emits session lifecycle telemetry when configured", async () => {
 		const sessionId = "sess-telemetry";
 		const manifest = createManifest(sessionId);

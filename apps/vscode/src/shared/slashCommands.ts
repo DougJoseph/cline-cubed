@@ -43,7 +43,7 @@ export const BASE_SLASH_COMMANDS: SlashCommand[] = [
 export const VSCODE_ONLY_COMMANDS: SlashCommand[] = [
 	{
 		name: "remote-control",
-		description: "Turns remote control of this chat on or off",
+		description: "Shares this chat with your devices, or stops sharing it",
 		section: "default",
 		cliCompatible: false,
 	},

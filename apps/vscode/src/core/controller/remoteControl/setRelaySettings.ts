@@ -1,6 +1,6 @@
 import { readRelaySettingsGlobally, setRelaySettingsGlobally } from "@cline/core"
 import type { RelaySettings, RelaySettingsRequest } from "@shared/proto/cline/remote_control"
-import { validateRelayUrl } from "../../relay/relayClient"
+import { probeRelayAddress, validateRelayUrl } from "../../relay/relayClient"
 import { describeRelaySettings } from "../../relay/relaySettingsView"
 import type { Controller } from ".."
 import { remoteControlManager } from "./remoteControlManager"
@@ -47,5 +47,9 @@ export async function setRelaySettings(_controller: Controller, request: RelaySe
 	await remoteControlManager.applyRelaySettings()
 	await _controller.postStateToWebview()
 
-	return describeRelaySettings(saved)
+	// What the address answers, reported beside the field it was typed in. Asked after the save and
+	// after the link is re-opened, so a slow or unreachable host delays the sentence and nothing else.
+	const note = await probeRelayAddress(saved.url)
+
+	return { ...describeRelaySettings(saved), note }
 }

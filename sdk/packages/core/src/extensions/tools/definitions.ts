@@ -369,7 +369,7 @@ export function createSearchTool(
 		name: "search_codebase",
 		description:
 			"Perform regex pattern searches across the codebase. " +
-			"Supports multiple parallel searches. When several search patterns could be useful and do not depend on each other, run them together in one call, and call this tool in the same response as other independent tool calls. " +
+			"Supports several searches in one call. When several search patterns could be useful and do not depend on each other, run them together in one call, and call this tool in the same response as other independent tool calls. " +
 			"Use for finding code patterns, function definitions, class names, imports, etc. " +
 			`Output beyond ~${Math.round(MAX_SEARCH_OUTPUT_CHARS / 1000)}k characters per query is middle-truncated; narrow patterns beat broad ones.`,
 		inputSchema: zodToJsonSchema(SearchCodebaseInputSchema),
@@ -387,30 +387,28 @@ export function createSearchTool(
 						: [validate.queries]
 					: [validate];
 
-			return Promise.all(
-				queries.map(async (query): Promise<ToolOperationResult> => {
-					try {
-						const results = await withTimeout(
-							executor(query, cwd, context),
-							timeoutMs,
-							`Search timed out after ${timeoutMs}ms`,
-						);
-						return {
-							query,
-							result: results,
-							success: true,
-						};
-					} catch (error) {
-						const msg = formatError(error);
-						return {
-							query,
-							result: "",
-							error: `Search failed: ${msg}`,
-							success: false,
-						};
-					}
-				}),
-			);
+			// LOCAL PATCH (2026-12-02): one pattern at a time. Run together, each pattern's scan held
+			// its files in the host's memory at once; without ripgrep that was enough to end the host.
+			const results: ToolOperationResult[] = [];
+			for (const query of queries) {
+				try {
+					const result = await withTimeout(
+						executor(query, cwd, context),
+						timeoutMs,
+						`Search timed out after ${timeoutMs}ms`,
+					);
+					results.push({ query, result, success: true });
+				} catch (error) {
+					const msg = formatError(error);
+					results.push({
+						query,
+						result: "",
+						error: `Search failed: ${msg}`,
+						success: false,
+					});
+				}
+			}
+			return results;
 		},
 	});
 }

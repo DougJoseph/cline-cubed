@@ -122,6 +122,12 @@ body.in-chat .brand{display:none}
 .menu hr{border:0;border-top:1px solid var(--border);margin:.25rem .4rem}
 .approve{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem .9rem;font-family:ui-monospace,monospace;font-size:.85rem;white-space:pre-wrap;word-wrap:break-word;max-height:24rem;overflow:auto;margin:.35rem 0 1rem}
+.md-table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:.35rem 0 1rem}
+.md-table{border-collapse:collapse;min-width:100%;font-size:.9rem}
+.md-table th,.md-table td{border:1px solid var(--border);padding:.35rem .55rem;text-align:left;vertical-align:top;white-space:normal;overflow-wrap:normal;word-break:normal}
+.md-table thead th{background:var(--code-bg);font-weight:600}
+.md-table .md-align-right{text-align:right}
+.md-table .md-align-center{text-align:center}
 .dock{bottom:0}
 .dock .bar-inner{padding:.4rem 1rem .8rem}
 .working{display:flex;align-items:center;gap:.6rem;color:var(--accent);font-size:var(--fs-small);margin:0 .2rem .45rem}
@@ -282,7 +288,11 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	// After ten seconds the tap says it is still waiting; only after thirty does it give up.
 	var PENDING_WAIT_MS = 10000;
 	var PENDING_MS = 30000;
-	var pending = { auto: {}, decision: null, rename: null, compact: null };
+	var pending = { auto: {}, decision: null, rename: null, compact: null, message: null };
+	// A message the relay took that VS Code has not shown yet: after ten seconds the page says it is still
+	// waiting, after thirty that VS Code is not taking messages; it stops watching after ten minutes.
+	var MESSAGE_GIVE_UP_MS = 600000;
+	var NOT_TAKEN_NOTE = "VS Code has not taken your message. Its extension may have restarted: reload the VS Code window, and your message is delivered if it is still waiting.";
 	var APPROVAL_ASKS = { tool: 1, command: 1, use_mcp_server: 1, browser_action_launch: 1, use_subagents: 1 };
 	var EDIT_TOOLS = { editedExistingFile: "Edited", newFileCreated: "Created", fileDeleted: "Deleted" };
 	var READ_TOOLS = { readFile: 1, listFilesTopLevel: 1, listFilesRecursive: 1, listCodeDefinitionNames: 1, searchFiles: 1 };
@@ -536,7 +546,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	function openChat(chatId) {
 		setListNote("");
 		show("chat");
-		pending = { auto: {}, decision: null, rename: null, compact: null };
+		pending = { auto: {}, decision: null, rename: null, compact: null, message: null };
 		state.meta = null;
 		el("chat-title").classList.remove("pending");
 		state.chatId = chatId;
@@ -552,10 +562,24 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		var epoch = state.epoch;
 		state.gone = false;
 		state.stamp = "";
+		openWhole(epoch);
+	}
+
+	/**
+	 * Asks for the chat whole, then starts polling. A first request that fails (a phone changing networks,
+	 * a relay that did not answer) is tried again every five seconds, as polling is, until it goes through
+	 * or this chat is closed; before, the page stayed empty until the chat was opened again.
+	 */
+	function openWhole(epoch) {
 		askWhole(epoch).then(function () {
 			if (epoch !== state.epoch) { return; }
 			poll(epoch);
-		}).catch(handleFailure);
+		}).catch(function (error) {
+			if (epoch !== state.epoch) { return; }
+			if (error && (error.code === "not_paired" || error.code === "session_not_found")) { handleFailure(error); return; }
+			setStatus("Couldn't open this chat: " + ((error && error.message) || "no answer") + ". Trying again…");
+			state.timer = setTimeout(function () { if (epoch === state.epoch) { openWhole(epoch); } }, 5000);
+		});
 	}
 
 	/**
@@ -684,8 +708,15 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		poll(state.epoch);
 	}
 
+	/** How many of the chat's messages hold the text; with none, how many are messages from the person. */
+	function sentMessageCount(text) {
+		return state.messages.filter(function (message) {
+			return text ? (message.text || "").indexOf(text) !== -1 : message.say === "user_feedback" || message.say === "task";
+		}).length;
+	}
+
 	function hasPending() {
-		return Object.keys(pending.auto).length > 0 || !!pending.decision || !!pending.rename || !!pending.compact;
+		return Object.keys(pending.auto).length > 0 || !!pending.decision || !!pending.rename || !!pending.compact || !!pending.message;
 	}
 
 	/** Drops what the chat has confirmed, and gives up on what took too long, saying so. */
@@ -721,6 +752,19 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				pending.decision = null;
 				setStatus("Couldn't send your answer. Try again.");
 				expired = true;
+			}
+		}
+		if (pending.message) {
+			var sent = pending.message;
+			if (sentMessageCount(sent.text) > sent.seen) {
+				pending.message = null;
+				if (sent.noted) { setStatus(""); }
+			} else if (now - sent.at > MESSAGE_GIVE_UP_MS) {
+				pending.message = null;
+			} else if (now - sent.at > PENDING_MS) {
+				if (sent.noted !== "not taken") { sent.noted = "not taken"; setStatus(NOT_TAKEN_NOTE); expired = true; }
+			} else if (now - sent.at > PENDING_WAIT_MS) {
+				if (!sent.noted) { sent.noted = "waiting"; setStatus("Still waiting on VS Code\u2026"); }
 			}
 		}
 		if (pending.compact && now - pending.compact.at > PENDING_MS) {
@@ -864,14 +908,85 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		if (last < text.length) { parent.appendChild(document.createTextNode(text.slice(last))); }
 	}
 
+	/** A table row's cells, split on unescaped pipes; a backslash before a pipe keeps it a literal pipe inside the cell. */
+	function splitTableRow(line) {
+		var text = String(line).trim();
+		if (text.charAt(0) === "|") { text = text.slice(1); }
+		if (text.charAt(text.length - 1) === "|") { text = text.slice(0, -1); }
+		var cells = [];
+		var current = "";
+		for (var i = 0; i < text.length; i++) {
+			var ch = text.charAt(i);
+			if (ch === "\\" && text.charAt(i + 1) === "|") { current += "\u0000"; i++; continue; }
+			if (ch === "|") { cells.push(current); current = ""; continue; }
+			current += ch;
+		}
+		cells.push(current);
+		return cells.map(function (cell) { return cell.replace(/\u0000/g, "|").trim(); });
+	}
+
+	/** A separator row: every cell is three or more dashes, with optional alignment colons at its ends. */
+	function isTableSeparator(line) {
+		if (String(line).indexOf("|") === -1) { return false; }
+		var cells = splitTableRow(line);
+		return cells.length >= 1 && cells.every(function (cell) { return /^:?-{3,}:?$/.test(cell); });
+	}
+
+	/** left, right or center for one separator cell; "" leaves the default. */
+	function tableAlign(cell) {
+		if (/^:-{3,}:$/.test(cell)) { return "center"; }
+		if (/^:-{3,}$/.test(cell)) { return "left"; }
+		if (/^-{3,}:$/.test(cell)) { return "right"; }
+		return "";
+	}
+
+	/** One <tr> of th or td, padded or trimmed to the column count, each cell filled through inline(). */
+	function tableRow(cellTag, cells, columns, aligns) {
+		var tr = document.createElement("tr");
+		for (var c = 0; c < columns; c++) {
+			var cell = document.createElement(cellTag);
+			if (aligns[c]) { cell.className = "md-align-" + aligns[c]; }
+			inline(cell, cells[c] == null ? "" : cells[c]);
+			tr.appendChild(cell);
+		}
+		return tr;
+	}
+
+	/** Draws the table starting at lines[start] and returns the index of its last consumed line. */
+	function renderTable(node, lines, start) {
+		var header = splitTableRow(lines[start]);
+		var separator = splitTableRow(lines[start + 1]);
+		var columns = separator.length;
+		var aligns = separator.map(tableAlign);
+		var wrap = document.createElement("div");
+		wrap.className = "md-table-wrap";
+		var table = document.createElement("table");
+		table.className = "md-table";
+		var thead = document.createElement("thead");
+		thead.appendChild(tableRow("th", header, columns, aligns));
+		table.appendChild(thead);
+		var tbody = document.createElement("tbody");
+		var next = start + 2;
+		while (next < lines.length && lines[next].trim() !== "" && lines[next].indexOf("|") !== -1) {
+			tbody.appendChild(tableRow("td", splitTableRow(lines[next]), columns, aligns));
+			next++;
+		}
+		table.appendChild(tbody);
+		wrap.appendChild(table);
+		node.appendChild(wrap);
+		return next - 1;
+	}
+
 	function renderBlocks(node, text) {
+		var lines = String(text).split("\n");
 		var paragraph = null;
 		var list = null;
-		String(text).split("\n").forEach(function (line) {
+		for (var i = 0; i < lines.length; i++) {
+			var line = lines[i];
 			var bullet = line.match(/^\s*[-*]\s+(.*)$/);
 			var numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
 			var heading = line.match(/^#{1,6}\s+(.*)$/);
-			if (!line.trim()) { paragraph = null; list = null; return; }
+			if (!line.trim()) { paragraph = null; list = null; continue; }
 			if (bullet || numbered) {
 				var tag = bullet ? "UL" : "OL";
 				if (!list || list.tagName !== tag) { list = document.createElement(tag.toLowerCase()); node.appendChild(list); }
@@ -879,7 +994,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				inline(item, (bullet || numbered)[1]);
 				list.appendChild(item);
 				paragraph = null;
-				return;
+				continue;
 			}
 			list = null;
 			if (heading) {
@@ -889,12 +1004,18 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				title.appendChild(strong);
 				node.appendChild(title);
 				paragraph = null;
-				return;
+				continue;
+			}
+			if (line.indexOf("|") !== -1 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+				i = renderTable(node, lines, i);
+				paragraph = null;
+				list = null;
+				continue;
 			}
 			if (!paragraph) { paragraph = document.createElement("p"); node.appendChild(paragraph); }
 			else { paragraph.appendChild(document.createElement("br")); }
 			inline(paragraph, line);
-		});
+		}
 	}
 
 	/** Fenced code becomes a code box; the rest becomes paragraphs, lists and inline marks. */
@@ -1954,6 +2075,9 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		}).then(function () {
 			files.forEach(function (item) { URL.revokeObjectURL(item.url); });
 			state.sending--;
+			// The relay has it; it is delivered once VS Code shows it in the chat, as one more message holding
+			// its text than the chat held when it was sent (one more message from the person, for images alone).
+			pending.message = { text: text, at: Date.now(), seen: sentMessageCount(text), noted: "" };
 			state.working = true;
 			setComposerNote("");
 			render();

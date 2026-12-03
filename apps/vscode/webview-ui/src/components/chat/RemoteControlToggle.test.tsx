@@ -21,6 +21,7 @@ const extensionState = {
 		pollIntervalMs: 1500,
 		hasKey: true,
 		keyTail: "wxyz",
+		keyMasked: "••••wxyz",
 		autoUpdate: true,
 		error: "",
 	},
@@ -42,6 +43,8 @@ let pairingLifetimeSeconds = 600
 let installedRelayHost = ""
 /** What "Unpair every device" answers with: "" when it works, a named failure when it does not. */
 let unpairAllError = ""
+/** What "Copy" answers with, for the relay key. */
+let copyKeyResult = { copied: true, keyMasked: "••••wxyz", error: "" }
 
 vi.mock("@/services/grpc-client", () => ({
 	RemoteControlServiceClient: {
@@ -72,6 +75,7 @@ vi.mock("@/services/grpc-client", () => ({
 		toggleRemoteControl: async () => ({}),
 		setRelaySettings: async () => ({ error: "" }),
 		revealRelayInstaller: async () => ({}),
+		copyRelayKey: async () => ({ ...copyKeyResult }),
 	},
 	FileServiceClient: {},
 }))
@@ -352,5 +356,69 @@ describe("Remote Control popover — /remote-control with no relay set up", () =
 		})
 		await waitFor(() => expect(byTestId("remote-control-close")).not.toBeNull())
 		await waitFor(() => expect(byTestId("relay-url-input")).not.toBeNull())
+	})
+})
+
+/**
+ * The relay key is a bearer credential shared by every window and computer using the relay, so it can
+ * be handed to another one, and replacing it cuts the others off until they are given the new one. The
+ * popover says both, and never shows the key itself.
+ */
+describe("Remote Control popover — the relay key", () => {
+	beforeEach(() => {
+		extensionState.relaySettings.hasKey = true
+		extensionState.relaySettings.keyMasked = "••••wxyz"
+		extensionState.remoteControl.relayState = "connected"
+		copyKeyResult = { copied: true, keyMasked: "••••wxyz", error: "" }
+	})
+
+	/** Opens the popover and Relay settings, which is closed once the relay is connected. */
+	const relaySettings = () => {
+		if (!byTestId("relay-key-input")) {
+			fireEvent.click(screen.getByTestId("remote-control-relay-settings-toggle"))
+		}
+	}
+
+	it("copies the key and names which one, without showing the key itself", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		const copy = screen.getByTestId("relay-copy-key")
+		expect(copy.textContent).toBe("Copy")
+		fireEvent.click(copy)
+		await waitFor(() => expect(byTestId("relay-note")?.textContent).toContain("Relay key copied (••••wxyz)"))
+		// The value is nowhere on this surface: only the tail, and only inside that sentence.
+		expect(screen.queryByDisplayValue(/^[a-f0-9]{64}$/)).toBeNull()
+	})
+
+	it("offers no Copy button until a key is stored", async () => {
+		extensionState.relaySettings.hasKey = false
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		expect(byTestId("relay-copy-key")).toBeNull()
+	})
+
+	it("warns that replacing the key stops every other computer using the relay, not this computer's windows", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		fireEvent.click(screen.getByTestId("relay-replace-key"))
+		const confirm = screen.getByTestId("relay-replace-key-confirm")
+		expect(confirm.textContent).toContain("any other computer using this relay stops working")
+		expect(confirm.textContent).toContain("VS Code windows on this computer share the key")
+		expect(confirm.textContent).not.toContain("other VS Code window")
+		// And keeps what it already said about this key and about paired devices.
+		expect(confirm.textContent).toContain("the key ending ••••wxyz stops working")
+		expect(confirm.textContent).toContain("Paired devices stay paired")
+	})
+
+	it("passes on a failed copy's reason, and says nothing else", async () => {
+		copyKeyResult = { copied: false, keyMasked: "", error: "relay_key_missing: no relay key is stored" }
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		fireEvent.click(screen.getByTestId("relay-copy-key"))
+		await waitFor(() => expect(byTestId("relay-note")?.textContent).toContain("relay_key_missing"))
 	})
 })

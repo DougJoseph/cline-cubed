@@ -3,6 +3,7 @@ const noop = () => undefined
 export const version = "test"
 export const commands = { executeCommand: async () => undefined }
 export const env = {
+	sessionId: "test-window-session",
 	clipboard: {
 		readText: async () => "",
 		writeText: async () => undefined,

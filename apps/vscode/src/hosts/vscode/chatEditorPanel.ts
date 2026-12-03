@@ -561,6 +561,28 @@ export function isChatPanelTab(tab: vscode.Tab): boolean {
 }
 
 /**
+ * Cline Cubed: the chats this extension host shows in editor tabs, by session id. Read from the chat
+ * surface registry, which every path records, including a tab that started empty and got its chat
+ * from its first message (that path never enters `taskChatPanels`).
+ */
+export function chatPanelSessionIds(): string[] {
+	const ids = new Set<string>(taskChatPanels.keys())
+	for (const panel of liveChatPanels) {
+		const surfaceId = panelSurfaceIds.get(panel)
+		const sessionId = surfaceId ? sessionForChatSurface(surfaceId) : undefined
+		if (sessionId) {
+			ids.add(sessionId)
+		}
+	}
+	return [...ids]
+}
+
+/** Cline Cubed: the titles of the chat panels this extension host holds, one entry per panel. */
+export function ownedChatPanelTitles(): string[] {
+	return [...liveChatPanels].map((panel) => panel.title)
+}
+
+/**
  * Cline Cubed: closing a chat's editor tab must END the chat (Doug's ruling) — and the panel's
  * own `onDidDispose` is not a signal that arrives for it. The recorded gesture runs (plan doc
  * `2026-08-31_7.49pm…`, B1 amendment) show a tab's X and a group's Close All reported by the

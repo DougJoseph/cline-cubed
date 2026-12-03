@@ -1283,3 +1283,79 @@ describe("RelayLink polling interval", () => {
 		link.stop()
 	})
 })
+
+/**
+ * A Relay URL pointing at the wrong place does not answer with a verification page; it answers with
+ * whatever is at that address — a 404 page, a login redirect, another site entirely. The failure names
+ * the address that was asked and what came back, so the field with the typo in it is the one the person
+ * looks at, rather than a cause nothing checked.
+ */
+describe("an address that is not the relay", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals()
+	})
+
+	/** Answers every relay route with one status and one content type, as a wrong address does. */
+	const answerWith = (status: number, contentType: string, body: string) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: string | URL) => {
+				const url = new URL(String(input))
+				if (url.pathname.endsWith("/data/config.json")) {
+					return new Response("", { status: 403 })
+				}
+				return new Response(body, { status, headers: { "Content-Type": contentType } })
+			}),
+		)
+	}
+
+	it("names the address, the status and what came back, instead of claiming a verification page", async () => {
+		answerWith(404, "text/html; charset=UTF-8", "<html><body>Not found</body></html>")
+		const link = new RelayLink({
+			url: "https://relay.example.com/wrong-folder",
+			key: KEY,
+			extensionVersion: VERSION,
+			autoUpdate: false,
+		})
+		const status = await link.start()
+		expect(status.state).toBe("failed")
+		// What was actually observed, including the address that answered — that is what shows the typo.
+		expect(status.error).toContain("relay_not_json")
+		expect(status.error).toContain("https://relay.example.com/wrong-folder/index.php?route=health")
+		expect(status.error).toContain("404")
+		expect(status.error).toContain("text/html")
+		// And not the cause this never checked, which sent a search for host bot protection after a typo.
+		expect(status.error).not.toContain("the host answered with a verification page instead of the relay")
+		link.stop()
+	})
+
+	it("still connects when the relay answers in JSON", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: string | URL) => {
+				const url = new URL(String(input))
+				if (url.pathname.endsWith("/data/config.json")) {
+					return new Response("", { status: 403 })
+				}
+				const route = url.searchParams.get("route") ?? ""
+				const body =
+					route === "health"
+						? { ok: true, installed: true, version: VERSION, protocol: RELAY_PROTOCOL, displayVersion: VERSION }
+						: {}
+				return new Response(JSON.stringify(body), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				})
+			}),
+		)
+		const link = new RelayLink({
+			url: "https://relay.example.com/relay",
+			key: KEY,
+			extensionVersion: VERSION,
+			autoUpdate: false,
+		})
+		const status = await link.start()
+		expect(status.state).toBe("connected")
+		link.stop()
+	})
+})

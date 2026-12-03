@@ -217,7 +217,8 @@ export type RelayLinkOptions = {
 	autoUpdate?: boolean
 	pollIntervalMs?: number
 	/**
-	 * This VS Code window's id (`vscode.env.sessionId`). A chat this window owns carries it in its record on the
+	 * This VS Code window's id: made once per workspace and kept in its storage (`windowIdFrom`), so it is the
+	 * same after a window reload or an extension host restart. A chat this window owns carries it in its record on the
 	 * relay, and a window leaves out of its poll every chat whose record names another window. Without one,
 	 * no record names a window and every shared chat is polled.
 	 */
@@ -252,6 +253,9 @@ const BACKOFF_CEILING_MS = 30_000
  * health check, and nothing is waiting on it; the usual interval is back as soon as a chat is shared.
  */
 const IDLE_POLL_MS = 30_000
+
+/** How long the check of a saved Relay URL may take before the address is reported as not answering. */
+const PROBE_TIMEOUT_MS = 5_000
 
 const isLocalHost = (hostname: string) =>
 	hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1"
@@ -312,6 +316,47 @@ export async function installedRelayHost(rawUrl: string): Promise<string> {
 		)
 		return ""
 	}
+}
+
+/**
+ * One plain sentence about what a saved Relay URL answers, for the popover to show right where the URL
+ * was typed. The `health` route needs no credential, so this says nothing about the key; the link
+ * reports a refused key a moment later. It never throws — an address that cannot be reached is one of
+ * the answers it reports, not a failure of the save.
+ */
+export async function probeRelayAddress(rawUrl: string): Promise<string> {
+	if (!rawUrl.trim()) {
+		return ""
+	}
+	const { url, error } = validateRelayUrl(rawUrl)
+	if (!url) {
+		return `That is not a usable relay address (${error}).`
+	}
+	const health = relayRouteUrl(url, "health")
+	let response: Response
+	try {
+		response = await fetch(health, { method: "GET", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
+	} catch (failure) {
+		const message = failure instanceof Error ? failure.message : String(failure)
+		const code = (failure as { cause?: { code?: unknown } })?.cause?.code
+		return `No answer from ${url.host}: ${message}${typeof code === "string" ? ` (${code})` : ""}.`
+	}
+	const type = response.headers.get("content-type") ?? ""
+	if (!type.includes("application/json")) {
+		return `${health} answered ${response.status} as ${type || "no content type"}; that is not the relay's JSON. Check the Relay URL — or the host may be showing a verification page.`
+	}
+	let body: { installed?: boolean; version?: string; protocol?: number }
+	try {
+		body = (await response.json()) as typeof body
+	} catch {
+		return `${health} answered as JSON that could not be read. Check the Relay URL.`
+	}
+	if (body.installed !== true) {
+		return "That address answered, but no relay is installed there. Use Get installer to upload index.php to that folder."
+	}
+	const protocol = typeof body.protocol === "number" ? body.protocol : 1
+	const version = body.version ? ` — index.php v${body.version}` : ""
+	return `Relay reached${version}, protocol ${protocol}.`
 }
 
 export class RelayLink {
@@ -396,8 +441,11 @@ export class RelayLink {
 	}
 
 	/**
-	 * One request to the relay, answered in JSON. A host's bot protection can answer with an HTML
-	 * verification page instead; that is named as its own failure rather than reported as bad JSON.
+	 * One request to the relay, answered in JSON. An address that is not the relay answers with whatever
+	 * is there — a 404 page, a login redirect, another site — and a host's bot protection can answer with
+	 * a verification page of its own. The failure names the address, the status and the content type it
+	 * saw, so a mistyped Relay URL shows itself in the popover instead of sending someone after a cause
+	 * that nothing here checked.
 	 */
 	private async request<T>(failurePrefix: string, url: string, init: RequestInit): Promise<T> {
 		let response: Response
@@ -413,7 +461,7 @@ export class RelayLink {
 		const type = response.headers.get("content-type") ?? ""
 		if (!type.includes("application/json")) {
 			throw new Error(
-				`relay_host_challenge: the host answered with a verification page instead of the relay (${failurePrefix}_${response.status})`,
+				`relay_not_json: ${url} answered ${response.status} as ${type || "no content type"}; that is not the relay's JSON (${failurePrefix}_${response.status}). Check the Relay URL — or the host may be showing a verification page.`,
 			)
 		}
 		if (!response.ok) {

@@ -347,3 +347,61 @@ describe("a Settings change reaching the focused chat", () => {
 		expect(controller.sessions.updateActiveSessionModel).toHaveBeenCalledWith("model-b")
 	})
 })
+
+describe("what a paired device is shown of a chat", () => {
+	const stored = [
+		{ ts: 10, type: "say", say: "task", text: "first prompt" },
+		{ ts: 20, type: "say", say: "text", text: "first answer" },
+	]
+
+	function makeController(loaded?: { taskId: string; messages: unknown[] }) {
+		const controller = {
+			taskProxies: new Map<string, unknown>(),
+			task: loaded
+				? { taskId: loaded.taskId, messageStateHandler: { getClineMessages: () => loaded.messages } }
+				: undefined,
+			storedChatViews: new Map(),
+			backgroundCommandRunning: false,
+			foregroundCommands: { isRunning: false },
+			messages: { finalizeMessagesForSave: (messages: unknown[]) => messages },
+			taskHistory: {
+				findHistoryItem: vi.fn().mockResolvedValue({ id: "chat-1", task: "first prompt", ts: 10 }),
+				findStoredHistoryItem: vi.fn().mockResolvedValue(undefined),
+				getClineMessages: vi.fn().mockResolvedValue(stored),
+			},
+			getTurnStateTrackerFor: () => ({ currentPhase: "idle" }),
+			storedMessagesForRemote: (sessionId: string) =>
+				SdkController.prototype["storedMessagesForRemote"].call(controller as never, sessionId),
+		}
+		return controller
+	}
+
+	const view = (controller: ReturnType<typeof makeController>) =>
+		SdkController.prototype.getRemoteChatView.call(controller as never, "chat-1")
+
+	it("shows a chat loaded nowhere from its stored messages, not as an empty chat", async () => {
+		const controller = makeController()
+		expect((await view(controller))?.messages).toEqual(stored)
+	})
+
+	it("reads a chat loaded nowhere once for the relay's repeated asks", async () => {
+		const controller = makeController()
+		await view(controller)
+		await view(controller)
+		await view(controller)
+		expect(controller.taskHistory.getClineMessages).toHaveBeenCalledOnce()
+	})
+
+	it("shows a loaded chat from the chat itself", async () => {
+		const live = [{ ts: 30, type: "say", say: "text", text: "live" }]
+		const controller = makeController({ taskId: "chat-1", messages: live })
+		expect((await view(controller))?.messages).toEqual(live)
+		expect(controller.taskHistory.getClineMessages).not.toHaveBeenCalled()
+	})
+
+	it("shows a chat whose stored messages cannot be read as empty, without failing", async () => {
+		const controller = makeController()
+		controller.taskHistory.getClineMessages.mockRejectedValue(new Error("unreadable"))
+		expect((await view(controller))?.messages).toEqual([])
+	})
+})

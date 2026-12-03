@@ -95,7 +95,8 @@ const ModelProfilesBar = ({ mode }: { mode: ProfileMode }) => {
 						</button>
 					</div>
 					{open && (
-						<div className="absolute left-0 right-0 z-20 mt-1 rounded-sm border border-(--vscode-dropdown-border) bg-(--vscode-dropdown-background) py-1 shadow-md">
+						<div className="absolute left-0 right-0 z-[1003] mt-1 rounded-sm border border-(--vscode-dropdown-border) bg-(--vscode-dropdown-background) py-1 shadow-md">
+							{/* z-[1003]: above ApiOptions' provider dropdown, whose DROPDOWN_Z_INDEX is 1002. */}
 							<ModelProfileList
 								activeName={profiles.activeName}
 								names={profiles.names}

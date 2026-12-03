@@ -122,7 +122,14 @@ export const InputSection: React.FC<InputSectionProps> = ({
 					}
 				}}
 				onSelectFilesAndImages={selectFilesAndImages}
-				onSend={() => messageHandlers.handleSendMessage(inputValue, selectedImages, selectedFiles)}
+				onSend={(text, options) =>
+					messageHandlers.handleSendMessage(
+						text ?? inputValue,
+						selectedImages,
+						selectedFiles,
+						...(options ? [options] : []),
+					)
+				}
 				onSendRefused={reportSendRefused}
 				placeholderText={placeholderText}
 				promptHistory={promptHistory}

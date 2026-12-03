@@ -22,7 +22,7 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 import { usePlatform } from "@/context/PlatformContext"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
 import { cn } from "@/lib/utils"
-import { FileServiceClient, StateServiceClient } from "@/services/grpc-client"
+import { FileServiceClient, StateServiceClient, UiServiceClient } from "@/services/grpc-client"
 import {
 	ContextMenuOptionType,
 	getContextMenuOptionIndex,
@@ -47,6 +47,7 @@ import {
 } from "@/utils/slash-commands"
 import ClineRulesToggleModal from "../cline-rules/ClineRulesToggleModal"
 import { getModeToggleDraftAction } from "./chat-textarea-mode-toggle"
+import { ExtensionNotAnsweringNotice } from "./ExtensionNotAnsweringNotice"
 import { ImageIntakeNotices } from "./ImageIntakeNotices"
 import ModelProfileSwitcher from "./ModelProfileSwitcher"
 import RemoteControlToggle from "./RemoteControlToggle"
@@ -67,7 +68,7 @@ interface ChatTextAreaProps {
 	selectedImages: string[]
 	setSelectedImages: React.Dispatch<React.SetStateAction<string[]>>
 	setSelectedFiles: React.Dispatch<React.SetStateAction<string[]>>
-	onSend: () => void
+	onSend: (text?: string, options?: { fromSlashMenu?: boolean }) => void
 	onSelectFilesAndImages: () => void
 	shouldDisableFilesAndImages: boolean
 	onHeightChange?: (height: number) => void
@@ -528,7 +529,38 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							mcpServers,
 						)
 						if (commands.length > 0) {
-							handleSlashCommandsSelect(commands[selectedSlashCommandsIndex])
+							const command = commands[selectedSlashCommandsIndex]
+							if (event.key === "Enter") {
+								UiServiceClient.logPanelDebug({
+									value: `Slash Enter ${JSON.stringify({
+										query: slashCommandsQuery,
+										command: command.name,
+										sendingDisabled,
+										hasComposerText: inputValue.trim().length > 0,
+									})}`,
+								}).catch(() => {})
+								// Run the highlighted command. The composer's own text is preserved: only the
+								// slash-query token that opened the menu is removed, so a message typed alongside
+								// the command stays in the box to send afterward. The command runs regardless of
+								// sendingDisabled — a slash command is a local action, not a model send. Derive
+								// from the React inputValue (authoritative), not the DOM ref, which can read empty
+								// mid-update and would wipe the composer.
+								const composerValue = inputValue
+								const slashToken = `/${slashCommandsQuery}`
+								const preservedValue = (
+									slashToken && composerValue.endsWith(slashToken)
+										? composerValue.slice(0, composerValue.length - slashToken.length)
+										: composerValue
+								)
+									.replace(/ {2,}/g, " ")
+									.trimEnd()
+								setShowSlashCommandsMenu(false)
+								setSlashCommandsQuery("")
+								setInputValue(preservedValue)
+								onSend(`/${command.name}`, { fromSlashMenu: true })
+							} else {
+								handleSlashCommandsSelect(command)
+							}
 						}
 						return
 					}
@@ -689,6 +721,13 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 
 				if (event.key === "Enter" && !event.shiftKey && !isComposing) {
 					event.preventDefault()
+					UiServiceClient.logPanelDebug({
+						value: `Normal Enter ${JSON.stringify({
+							sendingDisabled,
+							slashMenuOpen: showSlashCommandsMenu,
+							hasComposerText: inputValue.trim().length > 0,
+						})}`,
+					}).catch(() => {})
 
 					// A send ends the cycle; the next ArrowUp starts fresh (the sent prompt will
 					// itself be the most recent history entry once it lands in the transcript).
@@ -1434,6 +1473,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 
 		return (
 			<div>
+				<ExtensionNotAnsweringNotice />
 				<ImageIntakeNotices />
 				<div
 					className="relative flex transition-colors ease-in-out duration-100 px-3.5 py-2.5"

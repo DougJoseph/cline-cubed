@@ -5,6 +5,7 @@ import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useRef } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { RemoteControlServiceClient, SlashServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { checkExtensionAnswersSend } from "@/utils/extensionAnswers"
 import { OPEN_REMOTE_CONTROL_SETTINGS } from "../../remoteControlEvents"
 import type { ButtonActionType } from "../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../types/chatTypes"
@@ -49,9 +50,26 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 
 	// Handle sending a message
 	const handleSendMessage = useCallback(
-		async (text: string, images: string[], files: string[]) => {
+		async (text: string, images: string[], files: string[], options?: { fromSlashMenu?: boolean }) => {
 			let messageToSend = text.trim()
 			const hasContent = messageToSend || images.length > 0 || files.length > 0
+			// Diagnostic: what handleSendMessage actually received, and the state that decides which
+			// send branch (if any) can run.
+			UiServiceClient.logPanelDebug({
+				value: `handleSendMessage enter ${JSON.stringify({
+					rawLen: text.length,
+					trimmedLen: messageToSend.length,
+					hasContent: !!hasContent,
+					fromSlashMenu: options?.fromSlashMenu === true,
+					turnPhase: turnState?.phase ?? "(none)",
+					clineAsk: clineAsk ?? "(none)",
+					messages: messages.length,
+					lastSay: messages[messages.length - 1]?.say ?? "(none)",
+					lastPartial: messages[messages.length - 1]?.partial === true,
+					images: images.length,
+					files: files.length,
+				})}`,
+			}).catch(() => {})
 
 			// Prepend the active quote if it exists
 			if (activeQuote && hasContent) {
@@ -67,15 +85,29 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			// anything happening. The extension leaves a quiet line in the chat saying what changed. With
 			// no relay set up, or no chat yet, the Remote Control popover opens at Relay settings instead.
 			if (messageToSend === "/remote-control") {
-				setInputValue("")
+				UiServiceClient.logPanelDebug({
+					value: `Remote Control command received ${JSON.stringify({ fromSlashMenu: options?.fromSlashMenu === true })}`,
+				}).catch(() => {})
+				// A command run from the slash menu must not wipe a message the user typed alongside it.
+				if (!options?.fromSlashMenu) {
+					setInputValue("")
+				}
 				setActiveQuote(null)
 				const chatId = getSurfaceBoundTaskId() ?? activeTaskId ?? ""
 				const result = await RemoteControlServiceClient.toggleChatSharing(StringRequest.create({ value: chatId })).catch(
 					(err) => {
+						UiServiceClient.logPanelDebug({ value: `Remote Control toggle failed ${String(err)}` }).catch(() => {})
 						console.error("Failed to share this chat:", err)
 						return undefined
 					},
 				)
+				UiServiceClient.logPanelDebug({
+					value: `Remote Control toggle result ${JSON.stringify({
+						shared: result?.shared,
+						needsSetup: result?.needsSetup,
+						error: result?.error,
+					})}`,
+				}).catch(() => {})
 				if (result?.needsSetup) {
 					window.dispatchEvent(new CustomEvent(OPEN_REMOTE_CONTROL_SETTINGS))
 				}
@@ -97,8 +129,11 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			) {
 				// Clear the input before awaiting the RPC — condense resolves only
 				// after compaction finishes, and the typed command lingering in the
-				// field the whole time reads as if the send didn't register.
-				setInputValue("")
+				// field the whole time reads as if the send didn't register. A command
+				// run from the slash menu keeps any message typed alongside it.
+				if (!options?.fromSlashMenu) {
+					setInputValue("")
+				}
 				setActiveQuote(null)
 				await SlashServiceClient.condense(StringRequest.create({ value: "compact" })).catch((err) =>
 					console.error("Failed to compact task:", err),
@@ -141,6 +176,16 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					setSelectedFiles(files)
 					setEnableButtons(enableButtons)
 				}
+				// Cline Cubed: if the extension is not answering this view (its host restarted), the send
+				// below never returns and would lose the message without a word. The typed text goes back
+				// in the box, unless something new has been typed there since, and the chat says why.
+				checkExtensionAnswersSend(() => {
+					setInputValue((current) => (current.trim() ? current : text))
+					setSelectedImages((current) => (current.length ? current : images))
+					setSelectedFiles((current) => (current.length ? current : files))
+					setSendingDisabled(false)
+					setEnableButtons(enableButtons)
+				})
 				const beginPendingResponse = (pendingMessage?: ClineMessage) => {
 					const id = ++pendingResponseIdRef.current
 					// A follow-up submitted during an active stream is queued/steering feedback.
@@ -338,7 +383,11 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					const turnAllowsFollowup =
 						turnState?.phase === "completed" ||
 						turnState?.phase === "awaiting_followup" ||
-						turnState?.phase === "streaming"
+						turnState?.phase === "streaming" ||
+						// A chat resumed after a reload sits at "idle" with no pending ask once a slash
+						// command (e.g. the Remote Control toggle) has appended its notice. A text send
+						// into that existing conversation must still resume it, not be dropped.
+						turnState?.phase === "idle"
 
 					if (turnAllowsFollowup || isTaskRunning) {
 						// Continue the conversation / interrupt with feedback.

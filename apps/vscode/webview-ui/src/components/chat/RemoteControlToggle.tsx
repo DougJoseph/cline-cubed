@@ -213,7 +213,7 @@ const RemoteControlToggle: React.FC = () => {
 				...(relayKey.trim() ? { key: relayKey.trim() } : {}),
 			})
 			const result = await RemoteControlServiceClient.setRelaySettings(request)
-			setRelayNote(result.error || "Saved.")
+			setRelayNote(result.error || result.note || "Saved.")
 			// The credential is write-only: it is sent once and never read back into this surface.
 			setRelayKey("")
 		} catch (error) {
@@ -548,10 +548,32 @@ const RemoteControlToggle: React.FC = () => {
 			const result = await RemoteControlServiceClient.replaceRelayKey(EmptyRequest.create({}))
 			setRelayNote(
 				result.error ||
-					`The relay has a new key, ending ${result.keyMasked}, and it is stored. The old key no longer works.`,
+					`The relay has a new key, ending ${result.keyMasked}, and it is stored. The old key no longer works. Copy it into any other computer that uses this relay.`,
 			)
 		} catch (error) {
 			console.error("Failed to replace the relay key:", error)
+			setRelayNote("Could not reach the extension.")
+		} finally {
+			setBusy(false)
+		}
+	}, [])
+
+	// Put the stored key on the clipboard, for another computer using this relay (the windows on this one
+	// share it through the settings file). The key never
+	// reaches this surface: the extension host writes it, and only its tail comes back to name which key
+	// it was.
+	const copyKey = useCallback(async () => {
+		setBusy(true)
+		try {
+			const result = await RemoteControlServiceClient.copyRelayKey(EmptyRequest.create({}))
+			setRelayNote(
+				result.error ||
+					(result.copied
+						? `Relay key copied (${result.keyMasked}). Paste it into the Relay key field on the other computer.`
+						: "Nothing was copied: no relay key is stored."),
+			)
+		} catch (error) {
+			console.error("Failed to copy the relay key:", error)
 			setRelayNote("Could not reach the extension.")
 		} finally {
 			setBusy(false)
@@ -876,6 +898,19 @@ const RemoteControlToggle: React.FC = () => {
 										value={relayKey}>
 										<span className="text-xs text-muted-foreground">Relay key</span>
 									</VSCodeTextField>
+									{relaySettings?.hasKey ? (
+										// For a second window or another computer. The host writes the clipboard, so
+										// the key itself is never shown or read back on this surface.
+										<div className="flex">
+											<VSCodeButton
+												appearance="secondary"
+												data-testid="relay-copy-key"
+												disabled={busy}
+												onClick={() => void copyKey()}>
+												Copy
+											</VSCodeButton>
+										</div>
+									) : null}
 									<VSCodeTextField
 										data-testid="relay-poll-input"
 										onInput={(event) => setRelayPoll((event.target as HTMLInputElement).value)}
@@ -910,7 +945,8 @@ const RemoteControlToggle: React.FC = () => {
 												<div>
 													Replace the relay key? The relay makes a new one, Cline Cubed stores it, and
 													the key ending {relaySettings.keyMasked} stops working. Paired devices stay
-													paired.
+													paired, but any other computer using this relay stops working until you give
+													it the new key. VS Code windows on this computer share the key.
 												</div>
 												<div className="flex gap-1.5">
 													<VSCodeButton

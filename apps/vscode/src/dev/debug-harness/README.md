@@ -277,7 +277,8 @@ Convenience endpoints:
 
 | Method | Params | Description |
 |--------|--------|-------------|
-| `launch` | `{workspace?, skipBuild?}` | Build + launch VSCode |
+| `launch` | `{workspace?, skipBuild?, installed?}` | Build + launch VSCode. `installed: true` loads the build as an installed extension from a scratch extensions folder instead of as the extension under development, so VS Code restarts an extension host that exits instead of closing the window |
+| `reconnect_ext` | | Attach to the extension host VS Code started after the previous one exited |
 | `shutdown` | | Close VSCode and CDP connections |
 | `status` | | Current state of all components |
 | `connect_webview` | | Connect CDP to the webview (call after sidebar is open) |
@@ -526,6 +527,7 @@ the first one found decides the response:
 | `STUB_ERROR` | HTTP 500 with a provider-shaped error body |
 | `STUB_BADTOOL` | a tool call naming a tool that does not exist, to drive the consecutive-mistake limit |
 | `STUB_TOOL` | a `run_commands` tool call, to reach the approval path |
+| `STUB_SEARCH` | a `search_codebase` tool call with three patterns (`STUB_SEARCH_QUERIES`); a plain reply once its result comes back |
 | `STUB_CONSENT` | a reply that asks for a go and ends with its `<consent_suggestion>` line |
 
 The extension reads its suggested consent reply from a `<consent_suggestion>` line at the end of the model's own reply, and never shows that line in the chat. A `STUB_CONSENT` reply ends with that line, holding `yes, write the plan doc and TODO lines`; no other reply carries it. Each request the stub logs records whether its system prompt carried the suggestion instruction (`hasConsentInstruction`) and whether its last user message carried the short reminder of it (`hasConsentReminder`).

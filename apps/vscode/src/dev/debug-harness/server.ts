@@ -404,6 +404,13 @@ class DebugHarness {
 			state?: Record<string, unknown>
 			env?: Record<string, string>
 			settings?: Record<string, unknown>
+			/**
+			 * Cline Cubed: load the built extension as an installed extension, from a scratch extensions
+			 * folder, instead of as the extension under development. A development window closes when its
+			 * extension host exits; an installed extension's window restarts the host, as a person's
+			 * VS Code does. Off by default: every other run keeps the development launch.
+			 */
+			installed?: boolean
 		} = {},
 	): Promise<any> {
 		if (this.app) return { status: "already_running" }
@@ -488,6 +495,20 @@ class DebugHarness {
 			JSON.stringify({ "window.dialogStyle": "custom", ...(opts.settings ?? {}) }, null, "\t"),
 		)
 
+		// Cline Cubed: as an installed extension, the build is linked into a scratch extensions folder
+		// under the profile, named the way VS Code names an installed extension's folder, and that folder
+		// is the only one VS Code reads, so nothing else installed on this machine loads.
+		let extensionArgs = [`--extensionDevelopmentPath=${PROJECT_ROOT}`, "--disable-extensions"]
+		if (opts.installed) {
+			const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"))
+			const extensionsDir = path.join(userDataDir, "extensions")
+			fs.mkdirSync(extensionsDir, { recursive: true })
+			const folder = `${String(manifest.publisher).toLowerCase()}.${manifest.name}-${manifest.version}`
+			fs.symlinkSync(PROJECT_ROOT, path.join(extensionsDir, folder), "dir")
+			extensionArgs = [`--extensions-dir=${extensionsDir}`]
+			log(`Loading the extension as installed, from ${path.join(extensionsDir, folder)}`)
+		}
+
 		// Launch VSCode with Playwright
 		log("Launching VSCode...")
 		try {
@@ -495,8 +516,7 @@ class DebugHarness {
 				executablePath,
 				args: [
 					`--inspect-extensions=${EXT_INSPECT_PORT}`,
-					`--extensionDevelopmentPath=${PROJECT_ROOT}`,
-					"--disable-extensions",
+					...extensionArgs,
 					"--disable-workspace-trust",
 					"--no-sandbox",
 					"--disable-updates",
@@ -590,6 +610,20 @@ class DebugHarness {
 	 * to prove restore behavior — nothing could before, which is exactly how the
 	 * title-then-Home restore bug shipped: no scenario ever reloaded a window.
 	 */
+	/**
+	 * Cline Cubed: attach to the extension host VS Code started by itself, after the one this server
+	 * was attached to exited. Cached frames are forgotten, as after a reload.
+	 */
+	async reconnectExt(): Promise<any> {
+		if (!this.page) throw new Error("VSCode not running")
+		try {
+			this.extCdp.close()
+		} catch {}
+		this.sidebarFrame = null
+		await this.connectExtensionCdp()
+		return { status: "reconnected", extCdpConnected: this.extCdp.connected }
+	}
+
 	async reloadWindow(): Promise<any> {
 		if (!this.page) throw new Error("VSCode not running")
 		// Drop our side of the dying host's inspector socket first, and forget cached frames —
@@ -1878,6 +1912,8 @@ class DebugHarness {
 				return this.status()
 			case "reload_window":
 				return this.reloadWindow()
+			case "reconnect_ext":
+				return this.reconnectExt()
 			case "connect_webview":
 				return this.connectWebview()
 

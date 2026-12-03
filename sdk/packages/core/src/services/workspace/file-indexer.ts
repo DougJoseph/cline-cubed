@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { ripgrepCommand } from "../ripgrep-command";
 
 const DEFAULT_INDEX_TTL_MS = 15_000;
 const STALE_CACHE_EVICTION_MS = 10 * 60_000;
@@ -18,6 +19,8 @@ const DEFAULT_EXCLUDE_DIRS = new Set([
 	".cache",
 	"target",
 	"out",
+	// LOCAL PATCH (2026-12-02): VS Code installs downloaded for extension tests.
+	".vscode-test",
 ]);
 
 function shouldSkipWalkError(error: unknown): boolean {
@@ -81,8 +84,13 @@ function toPosixRelative(cwd: string, absolutePath: string): string {
 }
 
 async function listFilesWithRg(cwd: string): Promise<Set<string>> {
+	// LOCAL PATCH (2026-12-02): the host's own ripgrep when none is on the PATH.
+	const command = await ripgrepCommand();
+	if (!command) {
+		throw new Error("ripgrep is not available");
+	}
 	const output = await new Promise<string>((resolve, reject) => {
-		const child = spawn("rg", ["--files", "--hidden", "-g", "!.git"], {
+		const child = spawn(command, ["--files", "--hidden", "-g", "!.git"], {
 			cwd,
 			stdio: ["ignore", "pipe", "pipe"],
 			// Prevent a console window from flashing on Windows.
@@ -159,9 +167,62 @@ async function listFilesFallback(cwd: string): Promise<Set<string>> {
 	return files;
 }
 
+/**
+ * LOCAL PATCH (2026-12-02): without ripgrep, a git workspace is listed by git, which leaves out what
+ * `.gitignore` leaves out, as ripgrep does; the directory walk ignores `.gitignore` and listed,
+ * among others, whole VS Code test installs. Untracked files are included; an untracked nested
+ * repository is left out (git names it only as a folder). Throws outside a git workspace.
+ */
+async function listFilesWithGit(cwd: string): Promise<Set<string>> {
+	const output = await new Promise<string>((resolve, reject) => {
+		const child = spawn(
+			"git",
+			["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+			{
+				cwd,
+				stdio: ["ignore", "pipe", "pipe"],
+				// Prevent a console window from flashing on Windows.
+				windowsHide: true,
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk: Buffer | string) => {
+			stdout += chunk.toString();
+		});
+		child.stderr.on("data", (chunk: Buffer | string) => {
+			stderr += chunk.toString();
+		});
+		child.on("error", reject);
+		child.on("close", (code: number | null) => {
+			if (code === 0) {
+				resolve(stdout);
+				return;
+			}
+			reject(new Error(stderr || `git exited with code ${code}`));
+		});
+	});
+	return new Set(
+		output
+			.split("\0")
+			.map((entry) => entry.replace(/\\/g, "/"))
+			.filter(
+				(entry) =>
+					entry.length > 0 &&
+					!entry.endsWith("/") &&
+					!entry
+						.split("/")
+						.some((segment) => DEFAULT_EXCLUDE_DIRS.has(segment)),
+			),
+	);
+}
+
 async function buildIndex(cwd: string): Promise<Set<string>> {
 	try {
 		return await listFilesWithRg(cwd);
+	} catch {}
+	try {
+		return await listFilesWithGit(cwd);
 	} catch {
 		return listFilesFallback(cwd);
 	}

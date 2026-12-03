@@ -82,12 +82,24 @@ export function run(main: () => Promise<void>): void {
 
 // ── App lifecycle ───────────────────────────────────────────────────────────────────────────
 
-/** Dismiss the promotional overlay that blocks a fresh launch (harness README: may need twice). */
+/** Dismiss the fresh-launch overlays and the VS Code notification toasts that cover the composer. */
 export async function dismissOverlays(): Promise<void> {
-	for (let i = 0; i < 2; i++) {
+	const firstNotice = ".notifications-toasts .notification-list-item >> nth=0"
+	const noticeMessage = `${firstNotice} >> .notification-list-item-message`
+	const noticeClose = `${firstNotice} >> .codicon-notifications-clear`
+
+	for (let i = 0; i < 4; i++) {
+		const noticeCount = Number(
+			(await api("ui.locator", { selector: firstNotice, action: "count" }).catch(() => ({ count: 0 })))?.count ?? 0,
+		)
+		if (noticeCount > 0) {
+			await api("ui.click", { selector: noticeMessage, timeout: 500 }).catch(() => undefined)
+			await api("ui.click", { selector: noticeClose, timeout: 500 }).catch(() => undefined)
+		}
+
 		await api("web.evaluate", {
 			expression: `document.querySelectorAll(".sr-only").forEach(el => el.parentElement?.click())`,
-		}).catch(() => {})
+		}).catch(() => undefined)
 		await sleep(300)
 	}
 }

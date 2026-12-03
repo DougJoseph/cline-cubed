@@ -22,5 +22,7 @@ export function describeRelaySettings(settings: RelaySettings): ProtoRelaySettin
 		pollIntervalMs: settings.pollIntervalMs,
 		autoUpdate: settings.autoUpdate,
 		error: "",
+		// Only a save asks the address anything, so a plain read of the settings has nothing to report.
+		note: "",
 	}
 }

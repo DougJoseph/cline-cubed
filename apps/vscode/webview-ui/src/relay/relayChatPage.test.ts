@@ -492,7 +492,7 @@ describe("relay chat page — a notice is quiet, an error is not", () => {
 
 	it("draws a waiting question's choices as buttons, and a tap sends that choice", async () => {
 		const question = { question: "Which way?", options: ["The first way", "The second way"] }
-		openPage(0, [{ ts: 1, type: "ask", ask: "followup", text: JSON.stringify(question), partial: false }])
+		const page = openPage(0, [{ ts: 1, type: "ask", ask: "followup", text: JSON.stringify(question), partial: false }])
 		await vi.waitFor(() => expect(document.querySelectorAll(".choices .choice").length).toBe(2), { timeout: 4000 })
 		const choices = Array.from(document.querySelectorAll(".choices .choice")) as HTMLButtonElement[]
 		expect(choices.map((choice) => choice.textContent)).toEqual(["The first way", "The second way"])
@@ -508,6 +508,18 @@ describe("relay chat page — a notice is quiet, an error is not", () => {
 			},
 			{ timeout: 4000 },
 		)
+		// VS Code shows the choice in the chat, so the page counts it delivered and stops waiting on it;
+		// a page still waiting would go on drawing its chat over the next test's page.
+		page.relaySends({
+			kind: "update",
+			seq: 2,
+			payload: {
+				messages: [{ ts: 2, type: "say", say: "user_feedback", text: "The second way", partial: false }],
+				order: [1, 2],
+				working: false,
+			},
+		})
+		await vi.waitFor(() => expect(document.querySelectorAll(".choices .choice").length).toBe(0), { timeout: 4000 })
 	})
 
 	it("draws no choices for a question that is no longer the chat's last message", async () => {
@@ -530,6 +542,130 @@ describe("relay chat page — a notice is quiet, an error is not", () => {
 		expect(replies.map((node) => node.textContent?.includes("Here is the plan."))).toContain(true)
 		expect(replies.map((node) => node.textContent?.includes("Here is the result."))).toContain(true)
 	})
+})
+
+describe("relay chat page — a markdown table", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals()
+		document.body.innerHTML = ""
+	})
+
+	it("lets a wide table scroll: its cells wrap only between words, never inside one", () => {
+		// The page breaks words anywhere (`#app{overflow-wrap:anywhere}`), which let a table squeeze to any
+		// width, one letter per line, so its box never scrolled. The test document does no layout, so this
+		// reads the cell rule itself.
+		const rule = pageSource().markup.match(/\.md-table th,\.md-table td\{[^}]*\}/)?.[0] ?? ""
+		expect(rule).toContain("overflow-wrap:normal")
+		expect(rule).toContain("word-break:normal")
+		expect(rule).not.toContain("break-word")
+	})
+
+	it("draws a markdown table as a table inside a sideways-scrolling box", async () => {
+		// One message, with a cell unique to this test: earlier pages stay alive in this file, so the
+		// table is looked for only inside the message carrying this marker.
+		openPage(0, [
+			{
+				ts: 1,
+				type: "say",
+				say: "text",
+				text: "| Item | Note |\n| --- | --- |\n| Alpha | zebra-marker-9 |\n| Beta | broken \\| pipe |",
+				partial: false,
+			},
+		])
+		await vi.waitFor(() => expect(document.body.textContent).toContain("zebra-marker-9"), { timeout: 4000 })
+
+		const reply = Array.from(document.querySelectorAll(".reply")).find((node) => node.textContent?.includes("zebra-marker-9"))
+		expect(reply).toBeTruthy()
+		const wrap = reply?.querySelector(".md-table-wrap")
+		expect(wrap).not.toBeNull()
+		const table = reply?.querySelector("table.md-table")
+		expect(table).not.toBeNull()
+
+		const header = Array.from(table?.querySelectorAll("thead th") ?? []).map((cell) => cell.textContent)
+		expect(header).toEqual(["Item", "Note"])
+
+		const rows = Array.from(table?.querySelectorAll("tbody tr") ?? []).map((row) =>
+			Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent),
+		)
+		expect(rows).toEqual([
+			["Alpha", "zebra-marker-9"],
+			["Beta", "broken | pipe"],
+		])
+
+		// The separator row is drawn as a table, not left as raw markdown pipes and dashes.
+		expect(reply?.textContent).not.toContain("---")
+	})
+})
+
+describe("relay chat page — opening a chat while the network drops", () => {
+	// The page keeps polling after a test; a relay that never answers again leaves it waiting quietly.
+	afterEach(() => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise(() => {})),
+		)
+		document.body.innerHTML = ""
+	})
+
+	it("tries the open again until it goes through, and shows the chat without being reopened", async () => {
+		let failOpen = true
+		// Pages from earlier tests stay alive and poll the same stand-in relay. The open hands this page
+		// a position no earlier page holds, and only a poll from that position is given the chat, so the
+		// chat can appear only through an open of this page that went through.
+		const OPENED_AT = 4242
+		const queue: unknown[] = [
+			{
+				kind: "snapshot",
+				seq: 1,
+				payload: {
+					messages: [{ ts: 1, type: "say", say: "user_feedback", text: "Opened after the drop", partial: false }],
+					working: false,
+					title: "A chat",
+					workspace: "project",
+					meta: { context: { used: 0, window: 1200, compactAt: 1000 }, usage: {}, allChatsCost: 0 },
+				},
+			},
+		]
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const route = new URL(url, "http://localhost").searchParams.get("route")
+				if (route === "pairing") {
+					return jsonResponse({ paired: true })
+				}
+				if (url.includes("cursor=latest")) {
+					if (failOpen) {
+						// What Safari's fetch throws when the network goes away mid-request.
+						throw new TypeError("Load failed")
+					}
+					return jsonResponse({ events: [], cursor: OPENED_AT })
+				}
+				if (route?.endsWith("/inbound")) {
+					return jsonResponse({ accepted: 1 })
+				}
+				if (route?.startsWith("store/")) {
+					return jsonResponse({ ok: true })
+				}
+				if (!url.includes(`cursor=${OPENED_AT}`)) {
+					return jsonResponse({ events: [], cursor: 99, dropped: 0 })
+				}
+				const events = queue.splice(0)
+				return jsonResponse({ events, cursor: OPENED_AT + 1, dropped: 0 })
+			}),
+		)
+		vi.stubGlobal("scrollTo", vi.fn())
+		const { markup, script } = pageSource()
+		document.body.innerHTML = markup
+		window.location.hash = "#session_chat-0001"
+		new Function(script)()
+
+		await vi.waitFor(() => expect(document.getElementById("status-line")?.textContent).toContain("Load failed"), {
+			timeout: 4000,
+		})
+		failOpen = false
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Opened after the drop"), { timeout: 9000 })
+		await vi.waitFor(() => expect(document.getElementById("status-line")?.textContent).toBe(""), { timeout: 4000 })
+	}, 20_000)
 })
 
 describe("relay chat page — a message's images", () => {

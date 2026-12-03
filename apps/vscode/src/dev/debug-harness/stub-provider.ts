@@ -21,6 +21,8 @@
  *   STUB_TOOL     a `run_commands` tool call, to reach the approval path; once the command's
  *                 result comes back, a plain "Stub reply."
  *   STUB_STREAM   a reply streamed in 40 pieces, 100 ms apart, as a real model streams one
+ *   STUB_SEARCH   a `search_codebase` tool call with three patterns; once its result comes back,
+ *                 a plain "Stub reply."
  *   STUB_CONSENT  a reply that asks for a go and ends with its `<consent_suggestion>` line
  *
  * THE SUGGESTED CONSENT REPLY. The extension reads the suggestion from a `<consent_suggestion>`
@@ -63,7 +65,11 @@ export const MARKERS = {
 	tool: "STUB_TOOL",
 	consent: "STUB_CONSENT",
 	stream: "STUB_STREAM",
+	search: "STUB_SEARCH",
 } as const
+
+/** The three patterns a `STUB_SEARCH` reply asks the codebase search for, in one call. */
+export const STUB_SEARCH_QUERIES = ["sendSnapshot", "getRemoteChatView", "relayChatPage"]
 
 /** What the chat shows for a `STUB_CONSENT` probe, and the suggestion carried in the reply's last line. */
 export const STUB_CONSENT_REPLY = "Plan written. Should I write the plan doc and TODO lines?"
@@ -235,6 +241,13 @@ export class StubProvider {
 				return this.respondText(res, stream, "Stub reply.")
 			}
 			return this.respondToolCall(res, stream, "run_commands", { commands: ["echo cline-cubed-stub"] })
+		}
+
+		if (marker === MARKERS.search) {
+			if (messages[messages.length - 1]?.role === "tool") {
+				return this.respondText(res, stream, "Stub reply.")
+			}
+			return this.respondToolCall(res, stream, "search_codebase", { queries: STUB_SEARCH_QUERIES })
 		}
 
 		if (marker === MARKERS.badTool) {
@@ -478,6 +491,7 @@ export class StubProvider {
 			MARKERS.error,
 			MARKERS.ask,
 			MARKERS.tool,
+			MARKERS.search,
 			MARKERS.badTool,
 			MARKERS.slow,
 			MARKERS.consent,

@@ -258,6 +258,10 @@ export class SdkTaskStartCoordinator {
 			const tempManager = await this.options.createTempSessionHost()
 			const initialMessages = await this.options.loadInitialMessages(tempManager, taskId)
 			await tempManager.dispose("readMessages")
+			// Cline Cubed: the chat's messages as stored, the ones opening it from History shows. The new
+			// proxy is given them, so a chat brought back by a reply (from a phone, say) shows its whole
+			// conversation, not only what follows the reply.
+			const storedMessages = await this.readStoredMessages(taskId)
 
 			// Cline Cubed: resume UNDER THE TASK'S OWN ID (the same pin
 			// prepareTaskResumeStartInput applies on the follow-up resume path). Without it the
@@ -274,6 +278,9 @@ export class SdkTaskStartCoordinator {
 			})
 
 			const task = this.createAndSetTask(taskId)
+			if (storedMessages.length > 0) {
+				task.messageStateHandler.addMessages(storedMessages)
+			}
 			if (startResult.sessionId !== taskId) {
 				// The runtime declined the requested id — the exception, not the rule. Re-key the
 				// proxy under the live id (the old entry stays as an alias, so responses stamped
@@ -294,6 +301,16 @@ export class SdkTaskStartCoordinator {
 			)
 		} catch (error) {
 			this.handleReinitError(taskId, error)
+		}
+	}
+
+	/** A chat's messages as stored, ready to show; none when they cannot be read, which never fails a resume. */
+	private async readStoredMessages(taskId: string): Promise<ClineMessage[]> {
+		try {
+			return this.options.messages.finalizeMessagesForSave(await this.options.taskHistory.getClineMessages(taskId))
+		} catch (error) {
+			Logger.warn(`[SdkController] Could not read the stored messages of ${taskId} for its resume: ${String(error)}`)
+			return []
 		}
 	}
 

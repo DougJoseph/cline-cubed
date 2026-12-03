@@ -20,7 +20,7 @@ import { WebviewProvider } from "./core/webview"
 import { createClineAPI } from "./exports"
 import "./utils/path" // necessary to have access to String.prototype.toPosix
 import path from "node:path"
-import { resolveCompactionTriggerTokens } from "@cline/core"
+import { RIPGREP_PATH_ENV, resolveCompactionTriggerTokens } from "@cline/core"
 import { ResolveModelInfoRequest } from "@shared/proto/cline/models"
 import { AutoApprovalSettingsRequest } from "@shared/proto/cline/state"
 import { AskResponseRequest } from "@shared/proto/cline/task"
@@ -72,6 +72,7 @@ import {
 	revealChatSurface,
 	revealChatSurfaceById,
 } from "./hosts/vscode/chatEditorPanel"
+import { beginChatPanelRecovery, reclaimChatPanels, recordOpenChatPanels } from "./hosts/vscode/chatPanelRecovery"
 import { findMatchingNotebookCell, getContextForCommand, showWebview } from "./hosts/vscode/commandUtils"
 import { abortCommitGeneration, generateCommitMsg } from "./hosts/vscode/commit-message-generator"
 import { setFilesColumnStore } from "./hosts/vscode/editorGroups"
@@ -109,6 +110,15 @@ export async function activate(context: vscode.ExtensionContext) {
 	// 1. Set up HostProvider for VSCode
 	// IMPORTANT: This must be done before any service can be registered
 	setupHostProvider(context)
+
+	// Cline Cubed: the SDK's codebase search and file index run ripgrep, and without one on the PATH
+	// they read the workspace inside this process, which three searches at once were enough to end.
+	// VS Code ships its own ripgrep; the SDK uses it when no `rg` on the PATH runs.
+	try {
+		process.env[RIPGREP_PATH_ENV] = await getBinaryLocation(process.platform === "win32" ? "rg.exe" : "rg")
+	} catch (error) {
+		Logger.error(`VS Code's ripgrep was not found, so the codebase search reads files itself: ${String(error)}`)
+	}
 
 	// 2. Clean up legacy data patterns within VSCode's native storage.
 	// Moves workspace→global keys, task history→file, custom instructions→rules, etc.
@@ -343,6 +353,10 @@ export async function activate(context: vscode.ExtensionContext) {
 	// the sidebar has to restore from.
 	const CHAT_LAYOUT_KEY = "clineCubedChatLayout"
 	type ChatLayout = { sidebar?: string }
+	// Cline Cubed: read what the previous extension host left before anything records this host's
+	// open chat tabs over it (hosts/vscode/chatPanelRecovery.ts).
+	const previousHost = beginChatPanelRecovery(context)
+	context.subscriptions.push({ dispose: onChatSurfacesChanged(recordOpenChatPanels) })
 	const persistChatLayout = () => {
 		const sidebarBinding = sessionForChatSurface(webview.getSurfaceId())
 		if (sidebarBinding === undefined) {
@@ -359,6 +373,8 @@ export async function activate(context: vscode.ExtensionContext) {
 			},
 		}),
 	)
+	// Cline Cubed: after a host that crashed, take back the chat tabs VS Code left with it.
+	void reclaimChatPanels({ extensionUri: context.extensionUri }, webview, previousHost)
 	// Cline Cubed: the files group's remembered column (plan:
 	// Docs/2026-08-30_10.33pm_two-named-editor-groups-chats-and-files.md). Only a HINT — the
 	// resolver re-validates it on every use and re-chooses when it is gone or now holds the

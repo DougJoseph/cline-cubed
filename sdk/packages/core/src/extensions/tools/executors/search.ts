@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolContext } from "@cline/shared";
+import { ripgrepCommand } from "../../../services/ripgrep-command";
 import { getFileIndex } from "../../../services/workspace";
 import type { SearchExecutor } from "../types";
 import { MAX_LINE_CHARS, MAX_SEARCH_OUTPUT_CHARS } from "./output-limits";
@@ -21,6 +22,16 @@ import { MAX_LINE_CHARS, MAX_SEARCH_OUTPUT_CHARS } from "./output-limits";
  * MAX_SEARCH_OUTPUT_CHARS anyway, so output past this is never shown.
  */
 const MAX_RG_STDOUT_CHARS = 10 * 1024 * 1024;
+
+/**
+ * LOCAL PATCH (2026-12-02): bounds on the fallback scan, which reads files into the host process.
+ * Unbounded, three searches at once over a workspace holding two VS Code test installs read about
+ * 500 MB each and took a 4 GB heap to 96%, enough to end the host they ran in. A file over the
+ * first limit is skipped (ripgrep, which streams, still searches it when it runs); the scan stops
+ * at the second. The answer says when either applied.
+ */
+const MAX_FALLBACK_FILE_BYTES = 1024 * 1024;
+const MAX_FALLBACK_TOTAL_BYTES = 64 * 1024 * 1024;
 
 /**
  * Options for the search executor
@@ -117,6 +128,8 @@ const DEFAULT_EXCLUDE_DIRS = [
 	"target",
 	"bin",
 	"obj",
+	// LOCAL PATCH (2026-12-02): VS Code installs downloaded for extension tests.
+	".vscode-test",
 ];
 
 /**
@@ -130,43 +143,8 @@ interface SearchMatch {
 	context: string[];
 }
 
-let rgAvailable: boolean | null = null;
-
-function checkRipgrepAvailable(): Promise<boolean> {
-	if (rgAvailable !== null) {
-		return Promise.resolve(rgAvailable);
-	}
-
-	return new Promise((resolve) => {
-		const child = spawn("rg", ["--version"], {
-			stdio: ["ignore", "pipe", "pipe"],
-			// Prevent a console window from flashing on Windows.
-			windowsHide: true,
-		});
-
-		child.on("close", (code) => {
-			rgAvailable = code === 0;
-			resolve(rgAvailable);
-		});
-
-		child.on("error", () => {
-			rgAvailable = false;
-			resolve(false);
-		});
-
-		setTimeout(() => {
-			if (!child.killed) {
-				child.kill("SIGTERM");
-			}
-			if (rgAvailable === null) {
-				rgAvailable = false;
-				resolve(false);
-			}
-		}, 1000);
-	});
-}
-
 function searchWithRipgrep(
+	command: string,
 	query: string,
 	cwd: string,
 	maxResults: number,
@@ -176,7 +154,7 @@ function searchWithRipgrep(
 ): Promise<SearchMatch[] | null> {
 	return new Promise((resolve) => {
 		const child = spawn(
-			"rg",
+			command,
 			["--json", `--context=${contextLines}`, "--max-count=1", "-i", query],
 			{
 				cwd,
@@ -349,11 +327,13 @@ export function createSearchExecutor(
 			throw new Error("Search operation aborted");
 		}
 
-		// Try ripgrep first if available
-		const isRgAvailable = await checkRipgrepAvailable();
+		// Try ripgrep first if available. LOCAL PATCH (2026-12-02): the host's own ripgrep is used
+		// when none is on the PATH (see services/ripgrep-command.ts).
+		const rg = await ripgrepCommand();
 		let rgMatches: SearchMatch[] | null = null;
-		if (isRgAvailable) {
+		if (rg) {
 			rgMatches = await searchWithRipgrep(
+				rg,
 				query,
 				cwd,
 				maxResults,
@@ -396,6 +376,9 @@ export function createSearchExecutor(
 
 		const matches: SearchMatch[] = [];
 		let totalFilesSearched = 0;
+		let bytesRead = 0;
+		let largeFilesSkipped = 0;
+		let stoppedAtTotal = false;
 
 		const fileList = await getFileIndex(cwd);
 
@@ -419,10 +402,20 @@ export function createSearchExecutor(
 
 			if (matches.length >= maxResults) break;
 
-			totalFilesSearched++;
 			const filePath = path.join(cwd, relativePath);
 
 			try {
+				const { size } = await fs.stat(filePath);
+				if (size > MAX_FALLBACK_FILE_BYTES) {
+					largeFilesSkipped++;
+					continue;
+				}
+				if (bytesRead + size > MAX_FALLBACK_TOTAL_BYTES) {
+					stoppedAtTotal = true;
+					break;
+				}
+				bytesRead += size;
+				totalFilesSearched++;
 				const content = await fs.readFile(filePath, "utf-8");
 				const lines = content.split("\n");
 
@@ -468,13 +461,27 @@ export function createSearchExecutor(
 		}
 
 		// Format results
+		const limits: string[] = [];
+		if (largeFilesSkipped > 0) {
+			limits.push(
+				`Skipped ${largeFilesSkipped} file${largeFilesSkipped === 1 ? "" : "s"} over ${MAX_FALLBACK_FILE_BYTES / (1024 * 1024)} MB.`,
+			);
+		}
+		if (stoppedAtTotal) {
+			limits.push(
+				`Stopped after reading ${MAX_FALLBACK_TOTAL_BYTES / (1024 * 1024)} MB; narrow the pattern or search a smaller folder.`,
+			);
+		}
+		const searched = [`Searched ${totalFilesSearched} files.`, ...limits].join(
+			"\n",
+		);
 		if (matches.length === 0) {
-			return `No results found for pattern: ${query}\nSearched ${totalFilesSearched} files.`;
+			return `No results found for pattern: ${query}\n${searched}`;
 		}
 
 		const resultLines: string[] = [
 			`Found ${matches.length} result${matches.length === 1 ? "" : "s"} for pattern: ${query}`,
-			`Searched ${totalFilesSearched} files.`,
+			searched,
 			"",
 		];
 

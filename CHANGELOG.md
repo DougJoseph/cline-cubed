@@ -1,5 +1,84 @@
 # Changelog
 
+## [4.1.34]
+
+### Added
+
+#### Additions for Remote Control
+
+- **Saving the relay settings tells you what is at that address.** When you press **Save relay**, Cline
+  Cubed asks the address you typed, and answers in one line: the relay is there and which version it
+  runs; the address answers but has no relay in it; something answered that is not the relay; or nothing
+  answered at all. It appears below the relay buttons, so a mistyped address shows up straight away. A
+  relay that is down, or one you have not uploaded yet, still saves — that check never decides whether
+  your settings are kept.
+- **Use the same relay from another computer.** Relay settings has a **Copy** button beside the Relay
+  key field. Press it, then paste the key into the Relay key field on the other computer. The key is
+  never shown on screen: Copy puts it on the clipboard and tells you which key it was by its last four
+  characters. VS Code windows on the same computer already share the relay settings.
+
+### Changed
+
+#### Changes for Remote Control
+
+- **Replacing the relay key now warns you about your other computers.** The key is shared, so replacing
+  it stops every other computer using that relay, until each one is given the new key. The confirmation
+  says so, and the note afterwards points at **Copy**, which is how the new key reaches the next
+  computer.
+
+### Fixed
+
+#### Fixes for stability
+
+- **Searching the codebase no longer crashes VS Code's extension host.** On a large workspace the
+  search could read every file into memory until the extension host ran out and exited, closing every
+  chat with it. The search now uses the ripgrep that ships with VS Code when none is installed, and its
+  fallback skips very large files and stops at a fixed limit, saying so.
+
+#### Fixes for chats after the extension host restarts
+
+- **Chat tabs come back.** When VS Code restarted its extension host in the same window, the open chat
+  tabs stayed tied to the old one: they still showed "Thinking…" and a message sent from them went
+  nowhere. Those tabs are now closed and their chats reopened.
+- **A message that was not delivered is given back.** If Cline Cubed does not answer within five
+  seconds of Send, your text goes back into the chat box, with a notice that it was most likely not
+  delivered and that reloading the window fixes it. The notice goes away when Cline Cubed answers.
+
+#### Fixes for Remote Control
+
+- **A mistyped Relay URL now tells you what it found, instead of blaming the host.** Save a Relay URL
+  that points at the wrong place — a typo, a missing folder — and Cline Cubed used to say the host was
+  showing a verification page. The address you actually typed appeared nowhere in that message, so a
+  simple mistake looked like a hosting problem. The message now names the address, says what came back,
+  and says plainly that the address may be wrong.
+- **A shared chat not open in VS Code shows its history on your phone.** It used to open empty, and a chat
+  restarted by a message from the phone showed only that message. It now shows the whole chat.
+- **The page says when VS Code has not taken your message.** After 10 seconds it says it is still
+  waiting; after 30 it says VS Code has not taken the message and to reload the VS Code window. Either
+  note clears once the message reaches the chat.
+- **A chat opened while the network drops now opens once it is back.** If the phone lost its
+  connection just as a chat was opened, the page stayed empty until the chat was opened again. It now
+  says it is trying again and opens the chat as soon as the relay answers.
+- **A markdown table in an AI reply, now draws as a table on the Remote Control chat view.** It used to
+  show the raw pipes and dashes as plain lines; a wide table scrolls sideways.
+
+#### Fixes for Settings
+
+- **Saved model profiles are listed alphabetically.** The My Profiles dropdown in Settings and the
+  composer's profile switcher now sort saved profile names alphabetically, with numbers compared
+  naturally so `1M` comes before `256K`.
+
+#### Fixes for the chat composer
+
+- **One Enter runs a highlighted slash command.** Typing `/rem` highlights `/remote-control`; pressing
+  Enter now runs it instead of only inserting it into the box. Tab still inserts a highlighted command
+  without running it.
+
+- **Reopened chats no longer get stuck after a slash command.** Reloading the VS Code window puts a
+  reopened chat into an idle state. Running a slash command such as `/remote-control` right after that
+  used to leave the chat stuck in that state, and a message typed into the composer would not send. It
+  now sends.
+
 ## [4.1.33]
 
 ### Added

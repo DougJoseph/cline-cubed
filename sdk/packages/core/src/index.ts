@@ -798,6 +798,8 @@ export {
 	getFileIndex,
 	prewarmFileIndex,
 } from "./services/workspace";
+// LOCAL PATCH (2026-12-02): the variable a host sets to the ripgrep it ships.
+export { RIPGREP_PATH_ENV } from "./services/ripgrep-command";
 export type {
 	WorkspaceManager,
 	WorkspaceManagerEvent,

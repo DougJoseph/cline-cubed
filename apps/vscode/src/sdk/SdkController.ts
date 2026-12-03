@@ -189,6 +189,11 @@ function historyItemToTaskResponse(item: HistoryItem): TaskResponse {
 	})
 }
 
+/** Cline Cubed: how long a chat loaded nowhere is shown to Remote Control from one read of its stored messages. */
+const STORED_CHAT_VIEW_MS = 30_000
+/** Cline Cubed: how many such chats' stored messages are kept between reads. */
+const STORED_CHAT_VIEWS_KEPT = 4
+
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
@@ -219,6 +224,8 @@ export class Controller {
 	 *  each chat's messages/turn state are read and written independently of the focused chat. */
 	private readonly taskProxies = new Map<string, TaskProxy>()
 	private messages: SdkMessageCoordinator
+	/** Cline Cubed: stored messages of chats loaded nowhere, read for Remote Control (`storedMessagesForRemote`). */
+	private storedChatViews = new Map<string, { messages: ClineMessage[]; readAt: number }>()
 	private sessions: SdkSessionLifecycle
 	private sessionRebuilds: SdkSessionRebuildScheduler
 	private interactions: SdkInteractionCoordinator
@@ -1725,8 +1732,8 @@ export class Controller {
 
 	/**
 	 * Cline Cubed: what a paired device is shown of one chat — the messages the chat panel holds, whether
-	 * the model is working, and the chat's name. A chat that is not loaded shows its name and no
-	 * messages; a message sent to it from the page loads it, as a reply typed in VS Code does.
+	 * the model is working, and the chat's name. A chat that is not loaded shows its stored messages;
+	 * a message sent to it from the page loads it, as a reply typed in VS Code does.
 	 */
 	async getRemoteChatView(sessionId: string): Promise<
 		| {
@@ -1751,7 +1758,15 @@ export class Controller {
 		// relay and the phone under its first prompt.
 		const stored = await this.taskHistory.findStoredHistoryItem(sessionId).catch(() => undefined)
 		const phase: TurnPhase = this.getTurnStateTrackerFor(sessionId).currentPhase
-		const messages = [...(task?.messageStateHandler?.getClineMessages?.() ?? [])]
+		// A chat loaded nowhere (after the extension host restarted, say) is shown from its stored
+		// messages, the ones opening it from History shows, rather than as an empty chat.
+		let messages: ClineMessage[]
+		if (task) {
+			this.storedChatViews.delete(sessionId)
+			messages = [...(task.messageStateHandler?.getClineMessages?.() ?? [])]
+		} else {
+			messages = await this.storedMessagesForRemote(sessionId)
+		}
 		const metrics = getApiMetrics(messages)
 		const isActive = this.task?.taskId === sessionId
 		return {
@@ -1776,6 +1791,35 @@ export class Controller {
 				? (item.cwdOnTaskInitialization.split(/[\\/]/).filter(Boolean).pop() ?? "")
 				: "",
 		}
+	}
+
+	/**
+	 * Cline Cubed: a chat loaded nowhere, as its stored messages. The relay asks for a shared chat's
+	 * view every half second, so what was read is kept for `STORED_CHAT_VIEW_MS`; nothing in this window
+	 * writes a chat that is loaded nowhere. Only the few most recent are kept, so a long chat's messages
+	 * are not held for every chat ever asked about.
+	 */
+	private async storedMessagesForRemote(sessionId: string): Promise<ClineMessage[]> {
+		const kept = this.storedChatViews.get(sessionId)
+		if (kept && Date.now() - kept.readAt < STORED_CHAT_VIEW_MS) {
+			return [...kept.messages]
+		}
+		let messages: ClineMessage[] = []
+		try {
+			messages = this.messages.finalizeMessagesForSave(await this.taskHistory.getClineMessages(sessionId))
+		} catch (error) {
+			Logger.warn(`[RemoteControl] Could not read the stored messages of chat ${sessionId}: ${String(error)}`)
+		}
+		this.storedChatViews.delete(sessionId)
+		this.storedChatViews.set(sessionId, { messages, readAt: Date.now() })
+		while (this.storedChatViews.size > STORED_CHAT_VIEWS_KEPT) {
+			const oldest = this.storedChatViews.keys().next().value
+			if (oldest === undefined) {
+				break
+			}
+			this.storedChatViews.delete(oldest)
+		}
+		return [...messages]
 	}
 
 	async reinitExistingTaskFromId(taskId: string): Promise<void> {

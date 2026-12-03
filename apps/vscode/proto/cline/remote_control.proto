@@ -41,6 +41,8 @@ service RemoteControlService {
   rpc removeAllPairedDevices(EmptyRequest) returns (PairedDevices);
   // Give the relay a new key and store it, the old key staying in force until the new one is confirmed.
   rpc replaceRelayKey(EmptyRequest) returns (RelaySettings);
+  // Put the stored relay key on the system clipboard, for a second window or another computer.
+  rpc copyRelayKey(EmptyRequest) returns (RelayKeyCopyResult);
   // Cline Cubed: the relay notice popup was closed or acted on; it does not open again on this connection
   rpc dismissRelayNotice(EmptyRequest) returns (RemoteControlStatus);
 }
@@ -85,6 +87,7 @@ message RelaySettings {
   int32 poll_interval_ms = 4;
   string error = 5; // Named validation failure; empty when the settings are usable
   bool auto_update = 6; // "Keep the relay up to date automatically": send the relay newer chat display code
+  string note = 7; // What the address answered when these settings were saved, in plain words; empty when nothing was asked
 }
 
 message RelaySettingsRequest {
@@ -92,6 +95,14 @@ message RelaySettingsRequest {
   optional string key = 2;
   optional int32 poll_interval_ms = 3;
   optional bool auto_update = 4;
+}
+
+// What copying the relay key answered. The key itself is never part of this: it is written to the
+// system clipboard inside the extension host, and only its last four characters travel back.
+message RelayKeyCopyResult {
+  bool copied = 1; // The key is on the clipboard now
+  string key_masked = 2; // ••••f6da — which key was copied
+  string error = 3;
 }
 
 // The result of an export. The relay key is deliberately absent: it is written to the bundle's own

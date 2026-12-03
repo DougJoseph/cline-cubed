@@ -9,6 +9,7 @@ const askResponse = vi.fn().mockResolvedValue(undefined)
 const clearTask = vi.fn().mockResolvedValue(undefined)
 const condense = vi.fn().mockResolvedValue(undefined)
 const trackIntent = vi.fn().mockResolvedValue(undefined)
+const logPanelDebug = vi.fn().mockResolvedValue(undefined)
 const toggleRemoteControl = vi.fn().mockResolvedValue(undefined)
 const toggleChatSharing = vi.fn().mockResolvedValue({ shared: true, needsSetup: false, error: "" })
 
@@ -24,6 +25,7 @@ vi.mock("@/services/grpc-client", () => ({
 	},
 	UiServiceClient: {
 		trackIntent: (req: unknown) => trackIntent(req),
+		logPanelDebug: (req: unknown) => logPanelDebug(req),
 	},
 	RemoteControlServiceClient: {
 		toggleRemoteControl: (req: unknown) => toggleRemoteControl(req),

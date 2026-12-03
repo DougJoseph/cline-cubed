@@ -13,6 +13,8 @@ interface ModelProfileListProps {
 
 const rowButton = "cursor-pointer bg-transparent border-0 px-1.5 py-1 text-xs"
 
+const profileCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+
 /**
  * Cline Cubed: the saved profiles as a list. Clicking a name switches to it. Each name carries a
  * pencil and an × as a pair: the pencil renames it in place, the × asks in place
@@ -31,6 +33,8 @@ const ModelProfileList = ({ names, activeName, onChoose, onDelete, onRename }: M
 			</div>
 		)
 	}
+
+	const sortedNames = [...names].sort((a, b) => profileCollator.compare(a, b))
 
 	const startRename = (name: string) => {
 		setConfirming("")
@@ -59,7 +63,7 @@ const ModelProfileList = ({ names, activeName, onChoose, onDelete, onRename }: M
 
 	return (
 		<ul className="m-0 p-0 list-none" data-testid="model-profiles-list">
-			{names.map((name) => {
+			{sortedNames.map((name) => {
 				if (renaming === name) {
 					return (
 						<li className="px-2 py-1" data-testid="model-profile-rename-row" key={name}>

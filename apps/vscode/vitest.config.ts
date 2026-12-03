@@ -11,6 +11,7 @@ export default defineConfig({
 			"src/core/chat-naming/autoNameChat.test.ts",
 			"src/hosts/vscode/VscodeEditPreview.test.ts",
 			"src/hosts/vscode/chatEditorPanel.test.ts",
+			"src/hosts/vscode/chatPanelRecovery.test.ts",
 			"src/hosts/vscode/editorGroups.test.ts",
 			"src/shared/conversation-snapshot.test.ts",
 			"src/core/bridge/bridgeDebug.test.ts",

@@ -259,6 +259,9 @@ over the web. It holds a chat's recent messages for up to an hour, so a device c
 nothing older. It's free. It's your relay. It's hosted on your server, and if you don't have one,
 Oracle Cloud's Always Free tier offers a free server you could use for this purpose.
 
+**Save relay** checks the address and says in one line what it found: the relay and its version, an
+address with no relay in it, something else, or nothing at all.
+
 **The Remote Control UX is redesigned, streamlined, enhanced.** Realtime connection feedback.
 Everything optimized for ease and clarity. Relay settings and Get installer's steps stay folded until
 you need them.
@@ -291,6 +294,12 @@ stays paired for 30 days from its last use, and **Remove** in the Remote Control
 
 **Replace the relay key**, under Relay settings, gives the relay a new key. The old key keeps working
 until the new one is confirmed, so a failed step never locks you out.
+
+**Use the same relay from another computer.** **Copy**, beside the Relay key field, puts the key on
+the clipboard and names it by its last four characters. Paste it into the Relay key field on the
+other computer. VS Code windows on the same computer already share the relay settings. Replacing the
+key stops every other computer using that relay until it gets the new key, and the confirmation says
+so.
 
 **When the relay has a problem**, Cline Cubed asks the relay to check itself, and the Remote Control
 UX says what the check found, such as that the relay cannot write to its data folder.

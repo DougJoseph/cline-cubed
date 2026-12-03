@@ -385,6 +385,33 @@ describe("default search_codebase tool", () => {
 		]);
 	});
 
+	it("runs several patterns one after another, never at once", async () => {
+		let running = 0;
+		let mostAtOnce = 0;
+		const execute = vi.fn(async (query: string) => {
+			running++;
+			mostAtOnce = Math.max(mostAtOnce, running);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			running--;
+			return `No results found for pattern: ${query}`;
+		});
+		const tool = createSearchTool(execute);
+
+		const result = await tool.execute(
+			{ queries: ["one", "two", "three"] },
+			{
+				agentId: "agent-1",
+				conversationId: "conv-1",
+				iteration: 1,
+			},
+		);
+
+		expect(mostAtOnce).toBe(1);
+		expect((result as { query: string }[]).map((entry) => entry.query)).toEqual(
+			["one", "two", "three"],
+		);
+	});
+
 	it("treats executor errors as failures", async () => {
 		const execute = vi.fn(async () => {
 			throw new Error("bad regex");

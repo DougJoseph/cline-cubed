@@ -1,3 +1,4 @@
+import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { autoNameChatInBackground } from "@/core/chat-naming/autoNameChat"
@@ -22,6 +23,12 @@ vi.mock("@/utils/fs", () => ({
 vi.mock("@/core/chat-naming/autoNameChat", () => ({
 	autoNameChatInBackground: vi.fn(),
 }))
+
+/** The messages a task proxy holds, from the fixture's narrowly typed record of the task set. */
+const shownMessages = (task: unknown): ClineMessage[] | undefined =>
+	(
+		task as { messageStateHandler?: { getClineMessages(): ClineMessage[] } } | undefined
+	)?.messageStateHandler?.getClineMessages()
 
 describe("SdkTaskStartCoordinator", () => {
 	beforeEach(() => {
@@ -274,6 +281,28 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	it("gives a resumed chat its stored messages, so a chat brought back by a reply shows its whole conversation", async () => {
+		const storedMessages: ClineMessage[] = [
+			{ ts: 10, type: "say", say: "task", text: "first prompt" },
+			{ ts: 20, type: "say", say: "text", text: "first answer" },
+		]
+		const { coordinator, state } = makeCoordinator({ storedMessages })
+
+		await coordinator.reinitExistingTaskFromId("task-1")
+
+		expect(shownMessages(state.task)).toEqual(storedMessages)
+	})
+
+	it("still resumes a chat whose stored messages cannot be read", async () => {
+		const { coordinator, options, state } = makeCoordinator({ storedMessagesFail: true })
+
+		await coordinator.reinitExistingTaskFromId("task-1")
+
+		expect(options.sessions.startNewSession).toHaveBeenCalledOnce()
+		expect(state.task?.taskId).toBe("task-1")
+		expect(shownMessages(state.task)).toEqual([])
+	})
+
 	it("falls back to the workspace root when a stored task cwd is unavailable", async () => {
 		const historyItem: HistoryItem = {
 			id: "task-1",
@@ -347,9 +376,13 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		messages: {
 			appendAndEmit: vi.fn(),
 			emitSessionEvents: vi.fn(),
+			finalizeMessagesForSave: vi.fn((messages: ClineMessage[]) => messages),
 		},
 		taskHistory: {
 			findHistoryItem: vi.fn(() => (input.hasHistoryItem === false ? undefined : historyItem)),
+			getClineMessages: input.storedMessagesFail
+				? vi.fn().mockRejectedValue(new Error("unreadable"))
+				: vi.fn().mockResolvedValue(input.storedMessages ?? []),
 			updateTaskHistory: vi.fn().mockResolvedValue([]),
 			updateTaskHistoryItem: vi.fn().mockResolvedValue(undefined),
 		},
@@ -436,4 +469,7 @@ interface MakeCoordinatorInput {
 	}
 	historyItem: HistoryItem
 	hasHistoryItem: boolean
+	/** The chat's messages as stored, which a resume gives its new task. */
+	storedMessages: ClineMessage[]
+	storedMessagesFail: boolean
 }

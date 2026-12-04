@@ -24,13 +24,16 @@
  *   STUB_SEARCH   a `search_codebase` tool call with three patterns; once its result comes back,
  *                 a plain "Stub reply."
  *   STUB_CONSENT  a reply that asks for a go and ends with its `<consent_suggestion>` line
+ *   STUB_EDIT     an `editor` tool call creating a new file, `stub-edit-<time>.txt`, in the workspace,
+ *                 so the turn has a change to show; once the edit's result comes back, a plain
+ *                 "Stub reply."
  *
  * THE SUGGESTED CONSENT REPLY. The extension reads the suggestion from a `<consent_suggestion>`
  * line at the end of the model's own reply and never shows that line in the chat. A `STUB_CONSENT`
  * probe gets `STUB_CONSENT_REPLY` followed by that line holding `STUB_SUGGESTION`. No other reply
  * carries the line, so no other reply produces a suggestion.
  *
- * TOOL NAMES COME FROM THE SDK, NOT FROM PROSE: `ask_question` and `run_commands` are the
+ * TOOL NAMES COME FROM THE SDK, NOT FROM PROSE: `ask_question`, `run_commands` and `editor` are the
  * registered names (`sdk/packages/core/src/extensions/tools/definitions.ts`). A name that is not
  * registered is not rejected — it simply does nothing, which is the hardest kind of wrong to see.
  *
@@ -66,7 +69,13 @@ export const MARKERS = {
 	consent: "STUB_CONSENT",
 	stream: "STUB_STREAM",
 	search: "STUB_SEARCH",
+	edit: "STUB_EDIT",
 } as const
+
+/** The start of the name of the file a `STUB_EDIT` reply creates, relative to the workspace. */
+export const STUB_EDIT_FILE_PREFIX = "stub-edit-"
+/** What that file holds. */
+export const STUB_EDIT_TEXT = "Written by the stub provider.\n"
 
 /** The three patterns a `STUB_SEARCH` reply asks the codebase search for, in one call. */
 export const STUB_SEARCH_QUERIES = ["sendSnapshot", "getRemoteChatView", "relayChatPage"]
@@ -248,6 +257,18 @@ export class StubProvider {
 				return this.respondText(res, stream, "Stub reply.")
 			}
 			return this.respondToolCall(res, stream, "search_codebase", { queries: STUB_SEARCH_QUERIES })
+		}
+
+		if (marker === MARKERS.edit) {
+			if (messages[messages.length - 1]?.role === "tool") {
+				return this.respondText(res, stream, "Stub reply.")
+			}
+			// A new file each time, so every edit turn has a change of its own. The path is relative:
+			// the editor resolves it against the workspace, which the stub does not know.
+			return this.respondToolCall(res, stream, "editor", {
+				path: `${STUB_EDIT_FILE_PREFIX}${Date.now()}.txt`,
+				new_text: STUB_EDIT_TEXT,
+			})
 		}
 
 		if (marker === MARKERS.badTool) {
@@ -492,6 +513,7 @@ export class StubProvider {
 			MARKERS.ask,
 			MARKERS.tool,
 			MARKERS.search,
+			MARKERS.edit,
 			MARKERS.badTool,
 			MARKERS.slow,
 			MARKERS.consent,

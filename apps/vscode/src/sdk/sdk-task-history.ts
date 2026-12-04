@@ -19,9 +19,10 @@ import {
 	mergeLegacyUiMessagesWithResumedSdkMessages,
 } from "./legacy-task-handling"
 import type { MessageIdMinter } from "./message-id-minter"
-import { sdkMessagesToClineMessages } from "./message-translator"
+import { countUserTurns, sdkMessagesToClineMessages } from "./message-translator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { applyStoredSentFrom, SENT_FROM_DEVICES_KEY, type SentFromEntry, withSentFromEntry } from "./sent-from-devices"
+import { readTurnOutcomes, TURN_OUTCOMES_KEY, type TurnOutcomeEntry, withTurnOutcome } from "./turn-outcomes"
 import type { VscodeSessionHost } from "./vscode-session-host"
 
 export interface TaskUsage {
@@ -489,6 +490,8 @@ export class SdkTaskHistory {
 				// cannot be trusted as a clean ending. A missing record is likewise an unknown
 				// outcome, so it gets no completion styling either.
 				finalTurnCompleted: sdkRecord?.status === "completed",
+				// Cline Cubed: how each turn ended, so every turn gets the card or error it had live.
+				turnOutcomes: readTurnOutcomes(sdkRecord?.metadata?.[TURN_OUTCOMES_KEY]),
 				// Relativize the absolute tool paths for display, same as the live path.
 				cwd: sdkRecord?.cwd || sdkRecord?.workspaceRoot || undefined,
 			},
@@ -667,6 +670,59 @@ export class SdkTaskHistory {
 			// UNGATED: the device will be missing from this message after a reload.
 			Logger.warn(
 				`[SdkTaskHistory] A message's device was not kept for ${sessionId} after ${RENAME_WRITE_ATTEMPTS} attempts — it will not show after a reload`,
+			)
+		})
+	}
+
+	/**
+	 * Cline Cubed: keeps, in the chat's stored record, how the turn that just ended ended
+	 * (`turn-outcomes.ts`), so a reload draws its card or its error as the chat did live. `messages`
+	 * are the chat's messages as they stand at the turn's end; the turn's number is counted from
+	 * them, prepared for display, as the rebuild counts. Bookkeeping, not use of the chat, so the
+	 * chat's date is kept; a write that does not land is tried again a few times and then reported.
+	 */
+	async rememberTurnOutcome(
+		sessionId: string,
+		messages: SdkMessage[],
+		outcome: { outcome: "completed"; mode: "act" | "plan" } | { outcome: "failed"; error: string; at: number },
+	): Promise<void> {
+		// A turn that drew a card ended on the model's reply, so nothing after the last assistant
+		// message belongs to it: a prompt queued behind it may already be in the messages when they
+		// are read, and must not be counted as this turn.
+		let upTo = messages.length
+		if (outcome.outcome === "completed") {
+			const lastAssistant = messages.map((message) => message.role).lastIndexOf("assistant")
+			if (lastAssistant !== -1) {
+				upTo = lastAssistant + 1
+			}
+		}
+		const turn = countUserTurns(sanitizeSdkUserMessagesForDisplay(messages.slice(0, upTo)))
+		if (turn < 1) {
+			// UNGATED: a turn ended in a chat whose messages hold no user turn.
+			Logger.warn(`[SdkTaskHistory] A turn's outcome was not kept for ${sessionId}: no user turn in its messages`)
+			return
+		}
+		const entry = { turn, ...outcome } as TurnOutcomeEntry
+		await this.withHistoryHost(async (host) => {
+			for (let attempt = 0; attempt < RENAME_WRITE_ATTEMPTS; attempt++) {
+				const existing = await host.get(sessionId)
+				if (!existing) {
+					// UNGATED: a turn ended in a chat that is not there.
+					Logger.warn(`[SdkTaskHistory] Cannot keep a turn's outcome, session not found: ${sessionId}`)
+					return
+				}
+				const result = await host.update(sessionId, {
+					metadata: { [TURN_OUTCOMES_KEY]: withTurnOutcome(existing.metadata?.[TURN_OUTCOMES_KEY], entry) },
+					preserveUpdatedAt: true,
+				})
+				if (result.updated) {
+					return
+				}
+				await new Promise((resolve) => setTimeout(resolve, RENAME_WRITE_RETRY_DELAY_MS))
+			}
+			// UNGATED: this turn's card or error will be missing after a reload.
+			Logger.warn(
+				`[SdkTaskHistory] Turn ${turn}'s outcome was not kept for ${sessionId} after ${RENAME_WRITE_ATTEMPTS} attempts — its card or error will not show after a reload`,
 			)
 		})
 	}

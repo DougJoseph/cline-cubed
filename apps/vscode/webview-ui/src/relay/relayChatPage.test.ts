@@ -246,6 +246,32 @@ describe("relay chat page — a hidden tab, and a reply that grows", () => {
 		expect(text()).not.toContain("Hello world")
 	})
 
+	it("an update with no order changes its message and keeps every other message, in place", async () => {
+		queue.push({
+			kind: "update",
+			seq: 5,
+			payload: {
+				messages: [{ ts: 11, type: "say", say: "text", text: "Second", partial: false }],
+				order: [10, 11],
+				working: false,
+			},
+		})
+		await vi.advanceTimersByTimeAsync(2000)
+		queue.push({
+			kind: "update",
+			seq: 5,
+			payload: {
+				messages: [{ ts: 11, type: "say", say: "text", text: "Second, changed", partial: false }],
+				working: false,
+			},
+		})
+		await vi.advanceTimersByTimeAsync(2000)
+		const shown = text()
+		expect(shown).toContain("Second, changed")
+		expect(shown.indexOf("Goodbye")).toBeGreaterThan(-1)
+		expect(shown.indexOf("Goodbye")).toBeLessThan(shown.indexOf("Second, changed"))
+	})
+
 	it("an addition to text the page does not hold the start of is not guessed at; the page asks for the chat whole", async () => {
 		requests.length = 0
 		queue.push({

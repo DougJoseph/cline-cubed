@@ -490,10 +490,12 @@ function startChatRelayStub() {
 	const inbound = new Map<string, Array<{ kind: string; payload: unknown; sentAt: number; seq: number; from?: string }>>()
 	// The paired devices the relay lists, by id and the name each gave when it paired.
 	const devices: Array<{ id: string; name: string; createdAt: number; lastUsedAt: number }> = []
-	const outbound: Array<{ chatId: string; kind: string; payload: any }> = []
+	const outbound: Array<{ chatId: string; kind: string; payload: any; to?: string }> = []
 	const control = { failPosts: 0, failedPosts: 0 }
 	// A relay that reports protocol numbers keeps the chat display code it is sent, and says which label it holds.
 	const display = { report: false, held: "" }
+	// A relay that reports its server's details, with this request limit (PHP's post_max_size), when set.
+	const serverInfo = { postMax: "" }
 	// A relay with a table keeps the chats store; `records` is what it holds there, by chat id.
 	const table = { enabled: false, records: new Map<string, { name?: string; working?: boolean; window?: string }>() }
 	// Every name a chat was registered under, in order.
@@ -534,9 +536,24 @@ function startChatRelayStub() {
 								installed: true,
 								protocol: 1,
 								displayVersion: display.held || ExtensionRegistryInfo.version,
+								...(serverInfo.postMax ? { abilities: ["server"] } : {}),
 							}
 						: { ok: true, version: ExtensionRegistryInfo.version, installed: true },
 			)
+			return
+		}
+		if (route === "server") {
+			json(200, {
+				phpVersion: "8.3.0",
+				phpInterface: "cli-server",
+				os: "Linux",
+				webServer: "",
+				extensions: [],
+				settings: { post_max_size: serverInfo.postMax },
+				dataDirWritable: true,
+				diskFreeBytes: null,
+				serverTime: 0,
+			})
 			return
 		}
 		if (route === "table") {
@@ -594,7 +611,12 @@ function startChatRelayStub() {
 				return
 			}
 			for (const event of body.events ?? []) {
-				outbound.push({ chatId: match[1], kind: event.kind, payload: event.payload })
+				outbound.push({
+					chatId: match[1],
+					kind: event.kind,
+					payload: event.payload,
+					...(event.to ? { to: event.to } : {}),
+				})
 			}
 			json(200, { accepted: (body.events ?? []).length, dropped: 0 })
 			return
@@ -606,6 +628,7 @@ function startChatRelayStub() {
 		outbound: typeof outbound
 		control: typeof control
 		display: typeof display
+		serverInfo: typeof serverInfo
 		table: typeof table
 		registrations: typeof registrations
 		devices: typeof devices
@@ -625,6 +648,7 @@ function startChatRelayStub() {
 				outbound,
 				control,
 				display,
+				serverInfo,
 				table,
 				registrations,
 				devices,
@@ -1397,6 +1421,26 @@ describe("RemoteControlManager what a shared chat sends the relay", () => {
 			await stub.close()
 		}
 	})
+
+	it("sends the order of the chat's messages only in an update that changes it", async () => {
+		const messages: Array<{ ts: number; type: string; say?: string; text: string; partial?: boolean }> = [
+			{ ts: 1, type: "say", say: "text", text: "Hel", partial: true },
+		]
+		const { stub, manager } = await open(messages, { reportsDisplay: true, syncLabel: (held) => held })
+		const updateEvents = () => stub.outbound.filter((event) => event.kind === "update")
+		try {
+			messages[0].text = "Hello"
+			assert.ok(await waitUntil(() => updateEvents().length >= 1), "the growth was not sent")
+			assert.equal(updateEvents()[0].payload.order, undefined, "an update that only grew a message carried the order")
+
+			messages.push({ ts: 2, type: "say", say: "text", text: "Second" })
+			assert.ok(await waitUntil(() => updateEvents().length >= 2), "the new message was not sent")
+			assert.deepEqual(updateEvents()[1].payload.order, [1, 2], "an update that added a message did not carry the order")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
 	it("sends whole messages, not added text, to a page that has not reported the current code label", async () => {
 		for (const syncLabel of [undefined, () => "4.0.0+00000000"]) {
 			const messages: Array<{ ts: number; type: string; say?: string; text: string; partial?: boolean }> = [
@@ -1475,6 +1519,151 @@ describe("RemoteControlManager what a shared chat sends the relay", () => {
 					[undefined, "ld", 9],
 				],
 			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+})
+
+describe("RemoteControlManager a shared chat sent in pages", () => {
+	type Msg = { ts: number; type: string; say?: string; text: string }
+	const chat = (count: number, text = (ts: number) => `message ${ts}`): Msg[] =>
+		Array.from({ length: count }, (_, i) => ({ ts: i + 1, type: "say", say: "text", text: text(i + 1) }))
+	/** Opens a shared chat with its messages; a device's request for the chat whole carries `sync`. */
+	const open = async (messages: Msg[], sync: Record<string, unknown>, options: { postMax?: string } = {}) => {
+		const stub = await startChatRelayStub()
+		stub.display.report = true
+		stub.serverInfo.postMax = options.postMax ?? ""
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		manager.setChatAccess(fakeChat(messages).access)
+		await manager.toggle()
+		stub.deviceSends("chat-0001", "sync", { label: stub.display.held, ...sync }, "device-1")
+		return { stub, manager }
+	}
+	const snapshots = (stub: Awaited<ReturnType<typeof startChatRelayStub>>) =>
+		stub.outbound.filter((event) => event.kind === "snapshot")
+	const tsOf = (messages: Array<{ ts: number }>) => messages.map((message) => message.ts)
+	const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+	it("sends a page that asks for its latest messages the latest 30, says earlier ones exist, and names the request", async () => {
+		const { stub, manager } = await open(chat(50), { want: "latest", requestId: "r1" })
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			const snapshot = snapshots(stub)[0]
+			assert.deepEqual(tsOf(snapshot.payload.messages), range(21, 50))
+			assert.equal(snapshot.payload.more, true)
+			assert.equal(snapshot.payload.for, "r1")
+			assert.equal(snapshot.to, "device-1")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("answers a request for earlier messages with the 30 before, to the device that asked", async () => {
+		const { stub, manager } = await open(chat(50), { want: "latest", requestId: "r1" })
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			stub.deviceSends("chat-0001", "earlier", { before: 21, requestId: "r2" }, "device-1")
+			assert.ok(
+				await waitUntil(() => stub.outbound.some((event) => event.kind === "earlier")),
+				"no earlier messages were posted",
+			)
+			const earlier = stub.outbound.find((event) => event.kind === "earlier")!
+			assert.deepEqual(tsOf(earlier.payload.messages), range(1, 20))
+			assert.equal(earlier.payload.more, false)
+			assert.equal(earlier.payload.for, "r2")
+			assert.equal(earlier.to, "device-1")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("says a request for messages before one the chat no longer has is missing", async () => {
+		const { stub, manager } = await open(chat(50), { want: "latest", requestId: "r1" })
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			stub.deviceSends("chat-0001", "earlier", { before: 9999, requestId: "r3" }, "device-1")
+			assert.ok(await waitUntil(() => stub.outbound.some((event) => event.kind === "earlier")), "no answer was posted")
+			const earlier = stub.outbound.find((event) => event.kind === "earlier")!
+			assert.deepEqual([earlier.payload.for, earlier.payload.missing], ["r3", true])
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("sends the whole chat to a page that asks for all of it, past 300 messages", async () => {
+		const { stub, manager } = await open(chat(400), { want: "all", requestId: "r4" })
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			const snapshot = snapshots(stub)[0]
+			assert.deepEqual(tsOf(snapshot.payload.messages), range(1, 400))
+			assert.equal(snapshot.payload.more, false)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("sends a whole chat larger than one relay request in parts that each fit, in order", async () => {
+		// 20K less a tenth is the most one request may carry.
+		const limit = Math.floor(20 * 1024 * 0.9)
+		const { stub, manager } = await open(
+			chat(60, (ts) => `${ts} `.padEnd(1000, "x")),
+			{ want: "all", requestId: "r5" },
+			{ postMax: "20K" },
+		)
+		try {
+			assert.ok(
+				await waitUntil(() => {
+					const parts = snapshots(stub)
+					return parts.length > 0 && parts.length === parts[0].payload.parts
+				}),
+				"the parts did not all arrive",
+			)
+			const parts = snapshots(stub)
+			assert.ok(parts.length > 1, "the chat whole was not split")
+			assert.deepEqual(
+				parts.map((part) => part.payload.part),
+				range(0, parts.length - 1),
+			)
+			assert.ok(parts.every((part) => part.payload.for === "r5"))
+			assert.ok(
+				parts.every((part) => JSON.stringify({ events: [{ kind: "snapshot", payload: part.payload }] }).length < limit),
+			)
+			assert.deepEqual(tsOf(parts.flatMap((part) => part.payload.messages)), range(1, 60))
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("sends a page that names no request, as older page code does, the latest 300 as before", async () => {
+		const { stub, manager } = await open(chat(320), {})
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			assert.deepEqual(tsOf(snapshots(stub)[0].payload.messages), range(21, 320))
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("an update's order covers the latest 30 messages", async () => {
+		const messages = chat(50)
+		const { stub, manager } = await open(messages, { want: "latest", requestId: "r1" })
+		try {
+			assert.ok(await waitUntil(() => snapshots(stub).length > 0), "no chat whole was posted")
+			messages.push({ ts: 51, type: "say", say: "text", text: "message 51" })
+			assert.ok(await waitUntil(() => stub.outbound.some((event) => event.kind === "update")), "no update was posted")
+			assert.deepEqual(stub.outbound.find((event) => event.kind === "update")!.payload.order, range(22, 51))
 		} finally {
 			await manager.dispose()
 			await stub.close()

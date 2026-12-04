@@ -140,6 +140,12 @@ export interface ExtensionState {
 	/** Cline Cubed: the relay configuration, present in every snapshot the extension posts. */
 	relaySettings?: RelaySettingsSnapshot
 	/**
+	 * Cline Cubed: the share of a model's context window at which automatic compaction fires, from
+	 * the SDK's `resolveCompactionTriggerTokens` (0.81 today). The chat header's context meter marks
+	 * it; the Remote Control page's `compactAt` comes from the same function.
+	 */
+	compactionTriggerRatio?: number
+	/**
 	 * Follow-up prompts submitted while the active agent turn is still running.
 	 * These are owned by the SDK pending-prompt queue and are sent after the
 	 * current turn reaches a safe continuation point.

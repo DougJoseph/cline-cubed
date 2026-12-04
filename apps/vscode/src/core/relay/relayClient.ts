@@ -111,7 +111,12 @@ function noticeWhenCurrent(health: RelayHealth): { notice: string; noticeKind: R
 }
 
 /** `from`: on an event a paired device sent, that device's id, set by the relay and never by the device. */
-export type RelayEvent = { kind: string; payload: unknown; sentAt: number; seq?: number; from?: string }
+/**
+ * An event in a chat's queue. `from` is set by the relay on what a paired device sent; `to` addresses an
+ * event the extension sends to one device, which installed bases from 4.1.33 on honor and older ones
+ * give to every device.
+ */
+export type RelayEvent = { kind: string; payload: unknown; sentAt: number; seq?: number; from?: string; to?: string }
 
 /** A size in PHP's own shorthand ("8M", "512K", "1G", "1048576") in bytes; null when it is not one. */
 export function phpSizeInBytes(value: string | undefined): number | null {

@@ -53,6 +53,7 @@ import { MessageIdMinter } from "./message-id-minter"
 import { describeMissingCredentialError } from "./provider-credential-error"
 import { extractPersistedHookContextChips, isSyntheticSdkUserMessage, isSyntheticUserPrompt } from "./sdk-user-message-mapping"
 import { isDeniedToolApprovalMistake, isKnownToolApprovalDenial } from "./tool-approval-denial"
+import type { TurnOutcomeEntry } from "./turn-outcomes"
 
 // ---------------------------------------------------------------------------
 // Translation result
@@ -385,6 +386,37 @@ export class MessageTranslatorState {
 		return this.errorSeen
 	}
 
+	// Cline Cubed: what this turn drew at its end, so the chat's stored record can keep it
+	// (`turn-outcomes.ts`). The card is a relabel and the error row is never stored, so without
+	// this a reload has nothing to draw either from except for the final turn.
+
+	/** The mode of the card this turn's reply was drawn as, if it got one. */
+	private turnCardMode: "act" | "plan" | undefined
+	/** The error row this turn showed, as its parsed text, and when. */
+	private turnError: { text: string; at: number } | undefined
+
+	/** Note that this turn's reply was drawn as a card, in this mode. */
+	noteTurnCard(mode: "act" | "plan"): void {
+		this.turnCardMode = mode
+	}
+
+	/** Note the error row this turn showed. */
+	noteTurnError(text: string): void {
+		this.turnError = { text, at: Date.now() }
+	}
+
+	/** How this turn ended, for the chat's stored record: an error wins over a card; undefined when
+	 *  the turn drew neither (a cancelled turn, or one that ended waiting on a question). */
+	turnOutcome(): { outcome: "completed"; mode: "act" | "plan" } | { outcome: "failed"; error: string; at: number } | undefined {
+		if (this.turnError) {
+			return { outcome: "failed", error: this.turnError.text, at: this.turnError.at }
+		}
+		if (this.turnCardMode) {
+			return { outcome: "completed", mode: this.turnCardMode }
+		}
+		return undefined
+	}
+
 	// -----------------------------------------------------------------------
 	// Turn-final text tracking — the SDK agent usually ends a turn with a plain
 	// text response instead of a completion tool. When a turn ends cleanly with
@@ -549,6 +581,8 @@ export class MessageTranslatorState {
 	clearTurnOutcome(): void {
 		this.attemptCompletionSeen = false
 		this.errorSeen = false
+		this.turnCardMode = undefined
+		this.turnError = undefined
 		this.clearTurnFinalText()
 	}
 }
@@ -1658,6 +1692,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						const resultText = getCompletionResultText(storedInput)
 						// Finalize the say:"completion_result" (non-partial)
 						// This renders the green completion box.
+						state.noteTurnCard("act")
 						messages.push({
 							ts,
 							type: "say",
@@ -1918,10 +1953,12 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 			if (event.reason === "completed" && !state.wasAttemptCompletionSeen()) {
 				const finalText = state.takeTurnFinalText()
 				if (finalText) {
+					const cardMode = state.currentUiMode() === "plan" ? "plan" : "act"
+					state.noteTurnCard(cardMode)
 					messages.push({
 						ts: finalText.ts,
 						type: "say",
-						say: state.currentUiMode() === "plan" ? "plan_completion_result" : "completion_result",
+						say: cardMode === "plan" ? "plan_completion_result" : "completion_result",
 						text: finalText.text,
 						partial: false,
 					})
@@ -1972,6 +2009,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 			// ClineError-serialized format the webview expects so that ErrorRow
 			// can render the correct UI (Buy Credits button, etc.).
 			const errorPayload = reshapeErrorForWebview(event.error, state.activeProviderId(), state.activeModelId())
+			state.noteTurnError(errorPayload)
 
 			// Emit an api_req_started with streamingFailedMessage so the
 			// RequestStartRow renders the error via ErrorRow. This replaces
@@ -2335,11 +2373,59 @@ export interface SdkMessagesToClineMessagesOptions {
 	 */
 	finalTurnCompleted?: boolean
 	/**
+	 * Cline Cubed: how each turn ended, from the chat's stored record (`turn-outcomes.ts`). A turn
+	 * recorded `completed` gets its card, whichever turn it is; a turn recorded `failed` gets its
+	 * error row back. A turn with no entry is drawn as before: the final turn by
+	 * `finalTurnCompleted`, earlier turns as plain text. A chat stored before the record existed
+	 * has none, so it is drawn exactly as it always was.
+	 */
+	turnOutcomes?: TurnOutcomeEntry[]
+	/**
 	 * The task's working directory (as recorded on the session record), used to
 	 * relativize the absolute filesystem paths in persisted tool inputs for
 	 * display, matching the live streaming path.
 	 */
 	cwd?: string
+}
+
+/**
+ * Cline Cubed: whether a stored message starts a user turn, exactly as the rebuild below decides it:
+ * a user message with text or images, not hook context and not only tool results. Synthetic runtime
+ * prompts count: they start a turn though they draw no bubble.
+ */
+function startsUserTurn(message: SdkMessageWithMetrics): boolean {
+	if (message.role === "assistant") {
+		return false
+	}
+	if (extractPersistedHookContextChips(message).length > 0) {
+		return false
+	}
+	if (typeof message.content === "string") {
+		return message.content.trim() !== ""
+	}
+	if (textContentBlocksToText(message.content)) {
+		return true
+	}
+	return (
+		!message.content.some((block) => block.type === "tool_result") &&
+		message.content.some((block) => block.type === "image" && !!block.data && !!block.mediaType?.startsWith("image/"))
+	)
+}
+
+/**
+ * Cline Cubed: how many user turns a chat's stored messages hold, counted as the rebuild counts them
+ * (the same display projection, the same `startsUserTurn`). At the end of a turn this is that turn's
+ * number, the name it is recorded under in `turnOutcomes`. Takes the messages already prepared for
+ * display, as the rebuild does.
+ */
+export function countUserTurns(messages: SdkMessageWithMetrics[]): number {
+	let turns = 0
+	for (const { message } of projectSessionMessagesForDisplay(messages)) {
+		if (startsUserTurn(message as SdkMessageWithMetrics)) {
+			turns++
+		}
+	}
+	return turns
 }
 
 /**
@@ -2356,12 +2442,15 @@ export function sdkMessagesToClineMessages(
 	// Plan/act mode of the turn currently being replayed, recovered from each user message's
 	// persisted <user_input mode="..."> wrapper (stamped as `uiMode` before sanitization).
 	let currentMode: "plan" | "act" | "yolo" | undefined
+	// Cline Cubed: the mode a recorded turn's card was drawn in live, used in place of
+	// `currentMode` while that card is redrawn.
+	let recordedCardMode: "plan" | "act" | undefined
 	// Use the process-wide minter when provided so regenerated history ids are globally unique
 	// and never overlap live-session ids. Falls back to a private minter for standalone tests.
 	const state = new MessageTranslatorState(
 		minter,
 		undefined,
-		() => currentMode,
+		() => recordedCardMode ?? currentMode,
 		() => options?.cwd,
 	)
 	const pendingToolUses = new Map<string, SdkToolUseBlock>()
@@ -2404,6 +2493,39 @@ export function sdkMessagesToClineMessages(
 			agentEventToMessages({ type: "done", reason: "completed", text: "", iterations: 0 } as AgentEvent, state),
 		)
 		state.clearTurnOutcome()
+	}
+
+	// Cline Cubed: each turn's recorded outcome (`turn-outcomes.ts`), by turn number. `turnNumber`
+	// is the turn being replayed, counted as `countUserTurns` counts.
+	const recordedOutcomes = new Map((options?.turnOutcomes ?? []).map((entry) => [entry.turn, entry]))
+	let turnNumber = 0
+	// Draws the replayed turn's recorded outcome, if it has one; returns whether it did. Runs at the
+	// turn's end: at the next turn's first message, or after the last message for the final turn.
+	const endRecordedTurn = (): boolean => {
+		const recorded = recordedOutcomes.get(turnNumber)
+		if (!recorded) {
+			return false
+		}
+		if (recorded.outcome === "completed") {
+			recordedCardMode = recorded.mode
+			upsertClineMessages(
+				agentEventToMessages({ type: "done", reason: "completed", text: "", iterations: 0 } as AgentEvent, state),
+			)
+			recordedCardMode = undefined
+		} else {
+			// The row the live path draws the error in (the translator's "error" case). The Retry
+			// ask that follows it live belongs to a turn still open, so it is not redrawn.
+			clineMessages.push({
+				ts: state.nextTs(),
+				createdAt: recorded.at,
+				type: "say",
+				say: "api_req_started",
+				text: JSON.stringify({ streamingFailedMessage: recorded.error } satisfies ClineApiReqInfo),
+				partial: false,
+			})
+		}
+		state.clearTurnOutcome()
+		return true
 	}
 
 	// Cline Cubed: rebuilt rows carry the SOURCE message's real wall-clock time as `createdAt`,
@@ -2543,6 +2665,8 @@ export function sdkMessagesToClineMessages(
 				// of the NEW turn from this message's wrapper. Synthetic runtime prompts
 				// (task resumption, plan -> act auto-continue) still advance the turn/mode
 				// state but never had a visible bubble live, so don't emit one here either.
+				endRecordedTurn()
+				turnNumber++
 				state.clearTurnOutcome()
 				currentMode = sourceMessage.uiMode ?? currentMode
 				if (!isSyntheticSdkUserMessage(message)) {
@@ -2571,6 +2695,8 @@ export function sdkMessagesToClineMessages(
 						: [],
 				)
 		if (userText || userImages.length > 0) {
+			endRecordedTurn()
+			turnNumber++
 			state.clearTurnOutcome()
 			currentMode = sourceMessage.uiMode ?? currentMode
 			if (!isSyntheticSdkUserMessage(message)) {
@@ -2604,7 +2730,7 @@ export function sdkMessagesToClineMessages(
 	// text) gets the inferred completion retag. Skipped when the session record says the last
 	// run failed, was cancelled, or died mid-turn: its terminal text is a dangling partial
 	// response, not a completion, and must stay a plain text row.
-	if (options?.finalTurnCompleted !== false) {
+	if (!endRecordedTurn() && options?.finalTurnCompleted !== false) {
 		endFinalTurn()
 	}
 

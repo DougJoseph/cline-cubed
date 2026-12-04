@@ -1,5 +1,38 @@
 # Changelog
 
+## [4.1.35]
+
+### Changed
+
+- **The context meter shows where compaction fires.** The bar in the chat header is gray up to the
+  point where the conversation is compacted automatically, and reddish-gray from there to the end of
+  the model's context window, so compaction happens when the fill reaches the boundary. Hover the bar
+  to see the token count where compaction fires and how far toward it the chat is, the same figure
+  Remote Control shows.
+- **Remote Control loads a chat in pages, and reaches back to its start.** A chat opens on the phone at
+  its latest 30 messages, and the 30 before arrive as you scroll near the top, with "Start of chat" at
+  the beginning. Before, a phone was sent a chat's latest 300 messages every time it opened the chat, and
+  nothing older could be reached. The chat's ··· menu switches to "Load the whole chat", which sends every
+  message at once, and back; the choice is kept on that phone. Updates while a reply is written no
+  longer repeat the order of every message, and the page redraws only the messages that changed instead
+  of rebuilding the whole chat each time.
+
+### Fixed
+
+- **A paired phone is no longer sent to the pairing screen after a long idle.** When a phone's browser
+  returned to the Remote Control page after sitting idle, the page could show "Pair this device" for a
+  device that was still paired, until the page was reloaded by hand. The page now reloads once on its
+  own before showing the pairing screen; a device that was really unpaired still gets the pairing
+  screen after that reload.
+- **Every finished turn keeps its card after a window reload.** Before, only the last reply in a
+  chat kept its green "Completed" card (or its Plan card) after a reload; earlier replies came back
+  as plain messages.
+- **A turn that ended in an error keeps its error after a reload.** Before, a reload showed the
+  message you sent and nothing after it.
+- **A reply is no longer left above the prompt that asked for it.** When a reply reached the chat
+  before its prompt, it stayed drawn above it. The chat now takes its order from the extension, so
+  the prompt goes back above its reply.
+
 ## [4.1.34]
 
 ### Added

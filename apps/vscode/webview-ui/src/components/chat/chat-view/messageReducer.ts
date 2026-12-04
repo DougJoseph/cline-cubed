@@ -141,6 +141,43 @@ export function applyMessage(state: ReplicaState, incoming: ClineMessage): Repli
 }
 
 /**
+ * Put the transcript in the order the snapshot lists it. The partial-message channel carries no
+ * position, so `applyMessage` can only append, and a row that arrives before an earlier row (a
+ * reply before its prompt) is drawn above it. The snapshot carries the extension's own order,
+ * which is the right one; recorded times are not (a reply's card is stamped when its turn ends).
+ *
+ * The snapshot's messages come first, in its order, each as the merge left it (the fresher copy
+ * by seq). Messages the snapshot does not hold yet follow, in their current order. Nothing is
+ * dropped. Returns the same state when the order is already right.
+ */
+function inSnapshotOrder(state: ReplicaState, snapshotMessages: ClineMessage[]): ReplicaState {
+	const byTs = new Map<number, ClineMessage>()
+	for (const m of state.messages) {
+		if (!byTs.has(m.ts)) {
+			byTs.set(m.ts, m)
+		}
+	}
+	const ordered: ClineMessage[] = []
+	const placed = new Set<number>()
+	for (const m of snapshotMessages) {
+		const held = byTs.get(m.ts)
+		if (held !== undefined && !placed.has(m.ts)) {
+			ordered.push(held)
+			placed.add(m.ts)
+		}
+	}
+	for (const m of state.messages) {
+		if (!placed.has(m.ts)) {
+			ordered.push(m)
+		}
+	}
+	if (ordered.every((m, i) => m === state.messages[i])) {
+		return state
+	}
+	return { ...state, messages: ordered }
+}
+
+/**
  * Apply a full state snapshot's transcript.
  *
  *  - older epoch        -> drop entirely
@@ -150,6 +187,7 @@ export function applyMessage(state: ReplicaState, incoming: ClineMessage): Repli
  *      - newer stateVersion       -> MERGE each message by ts/seq (NEVER truncate). This is the
  *                                    fix for "last message missing": a snapshot that lacks a
  *                                    message the partial stream already delivered cannot drop it.
+ *                                    Then the transcript takes the snapshot's order (inSnapshotOrder).
  *
  * `snapshotEpoch`/`snapshotVersion` default to 0 (unstamped classic/legacy) which merges.
  *
@@ -185,6 +223,7 @@ export function applyStateSnapshot(
 	for (const message of snapshotMessages) {
 		next = applyMessage(next, message)
 	}
+	next = inSnapshotOrder(next, snapshotMessages)
 	if (snapshotVersion > next.stateVersion) {
 		next = next === state ? { ...state } : next
 		next.stateVersion = snapshotVersion

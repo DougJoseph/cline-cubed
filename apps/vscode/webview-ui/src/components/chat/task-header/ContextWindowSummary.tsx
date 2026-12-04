@@ -20,6 +20,10 @@ interface TaskContextWindowButtonsProps extends TokenUsageInfoProps {
 	tokenUsed: number
 	contextWindow: number
 	autoCompactThreshold?: number
+	/** Cline Cubed: the token count at which automatic compaction fires; absent when unknown. */
+	compactAt?: number
+	/** Cline Cubed: the share of the way to that point, in whole percent. */
+	towardCompaction?: number
 	isThresholdChanged?: boolean
 	isThresholdFadingOut?: boolean
 }
@@ -98,6 +102,8 @@ export const ContextWindowSummary: React.FC<TaskContextWindowButtonsProps> = ({
 	cacheReads,
 	percentage,
 	autoCompactThreshold = 0,
+	compactAt,
+	towardCompaction,
 }) => {
 	// Accordion state
 	const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set())
@@ -122,6 +128,18 @@ export const ContextWindowSummary: React.FC<TaskContextWindowButtonsProps> = ({
 
 	return (
 		<div className="context-window-tooltip-content flex flex-col gap-2 bg-menu rounded shadow-sm z-100 w-60 p-1">
+			{compactAt !== undefined && towardCompaction !== undefined && (
+				<div className="flex flex-col gap-0.5 p-0.5">
+					<div className="flex justify-between">
+						<span className="font-semibold">Compaction fires at</span>
+						<span className="font-mono text-muted-foreground">{formatTokenNumber(compactAt)}</span>
+					</div>
+					<div className="flex justify-between">
+						<span className="font-semibold">Toward compaction</span>
+						<span className="font-mono text-muted-foreground">{`${towardCompaction}%`}</span>
+					</div>
+				</div>
+			)}
 			{autoCompactThreshold > 0 && (
 				<AccordionItem
 					isExpanded={expandedSections.has("threshold")}

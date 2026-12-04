@@ -14,6 +14,7 @@ import {
 	getProviderAuthStorageId,
 	type PreparedRemoteConfigCoreIntegration,
 	readSessionCheckpointHistory,
+	resolveCompactionTriggerTokens,
 	resolveDefaultMcpSettingsPath,
 	type SessionHistoryRecord,
 	setTelemetryOptOutGlobally,
@@ -2951,6 +2952,8 @@ export class Controller {
 					// V7: the snapshot carries the SESSION's own turn phase.
 					turnState: this.getTurnStateTrackerFor(sessionId).get(),
 					queuedPrompts,
+					// Cline Cubed: where compaction fires, as a share of the window (the context meter).
+					compactionTriggerRatio: resolveCompactionTriggerTokens({ contextWindow: 1 }),
 					stateVersion: minter.nextSeq(),
 					epoch: minter.epoch,
 				},

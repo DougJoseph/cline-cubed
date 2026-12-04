@@ -131,6 +131,7 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 .dock{bottom:0}
 .dock .bar-inner{padding:.4rem 1rem .8rem}
 .working{display:flex;align-items:center;gap:.6rem;color:var(--accent);font-size:var(--fs-small);margin:0 .2rem .45rem}
+.chat-edge{text-align:center;color:var(--muted);font-size:var(--fs-small);margin:.4rem 0 .8rem}
 .dots{display:inline-flex;gap:.3rem}
 .dots span{width:.5rem;height:.5rem;border-radius:50%;background:var(--accent);animation:pulse 1.2s infinite ease-in-out}
 .dots span:nth-child(2){animation-delay:.2s}
@@ -211,6 +212,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				<button type="button" id="copy-link-button"><span class="ico">&#10697;</span><span id="copy-link-label">Copy link</span></button>
 				<button type="button" id="tasks-button"><span class="ico">&#9656;</span>Background tasks</button>
 				<button type="button" id="theme-menu-button"><span class="ico">&#9680;</span><span id="theme-menu-label"></span></button>
+				<button type="button" id="load-menu-button"><span class="ico">&#8645;</span><span id="load-menu-label"></span></button>
 				<button type="button" id="about-button"><span class="ico">&#9432;</span>About</button>
 				<hr>
 				<button type="button" id="stop-sharing-button"><span class="ico">&#8856;</span>Stop sharing</button>
@@ -247,7 +249,22 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 (function () {
 	var base = location.pathname.replace(/[^/]*$/, "");
 	var views = { pair: el("pair-view"), list: el("list-view"), chat: el("chat-view") };
-	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [] };
+	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [], drawn: {}, more: false, wholeFor: "", earlierFor: "", earlierTimer: null, parts: null, keepPlace: false };
+	/**
+	 * Cline Cubed: how this phone loads a chat, chosen in the menu and kept in localStorage as the theme is:
+	 * "latest" (the latest messages, earlier ones as the reader nears the top) or "all" (every message at
+	 * once). Without storage, or with nothing stored, it is "latest".
+	 */
+	var LOAD_KEY = "cline-cubed-relay-load";
+	function loadMode() {
+		try { return window.localStorage.getItem(LOAD_KEY) === "all" ? "all" : "latest"; } catch (error) { return "latest"; }
+	}
+	// Within this many pixels of the top, the page asks for the messages before the ones it holds.
+	var EARLIER_NEAR_TOP_PX = 600;
+	// An ask for earlier messages that brings no answer in this long may be made again.
+	var EARLIER_WAIT_MS = 15000;
+	/** A name for one of this page's requests, which the extension puts on its answer. */
+	function newRequestId() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 	// What the page says while the relay does not have the open chat: it is not shared.
 	var NOT_SHARED_NOTE = "This chat isn't shared right now.";
 	var NO_LONGER_SHARED_NOTE = "That chat is no longer shared.";
@@ -336,6 +353,37 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		state.epoch++;
 	}
 
+	/**
+	 * Cline Cubed: the relay answers "not paired" whenever no credential in a request matched a record,
+	 * and that includes a request the browser sent without this device's cookie, as a phone's browser
+	 * can after a tab sat idle, while the device's pairing record is still on the relay. So the page
+	 * reloads once before believing "not paired": a reload sends the cookie again and asks the relay
+	 * afresh. If the relay still says "not paired" after that reload, the device is not paired. The
+	 * reload is marked in sessionStorage, so it happens once per wrong answer and never over and over;
+	 * without storage the page cannot tell its first reload from its tenth and believes the relay.
+	 */
+	var UNPAIRED_RELOAD_MARK = "cline-cubed-relay-unpaired-reload:" + base;
+
+	function notePaired() {
+		try {
+			window.sessionStorage.removeItem(UNPAIRED_RELOAD_MARK);
+		} catch (error) {}
+	}
+
+	function reloadBeforeBelievingUnpaired() {
+		try {
+			if (window.sessionStorage.getItem(UNPAIRED_RELOAD_MARK) !== null) {
+				window.sessionStorage.removeItem(UNPAIRED_RELOAD_MARK);
+				return false;
+			}
+			window.sessionStorage.setItem(UNPAIRED_RELOAD_MARK, "1");
+		} catch (error) {
+			return false;
+		}
+		window.location.reload();
+		return true;
+	}
+
 	function route() {
 		stopTimers();
 		closeSheet();
@@ -343,6 +391,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		var hash = location.hash.replace(/^#/, "");
 		api("pairing").then(function (who) {
 			if (!who.paired) {
+				if (hash.indexOf("pair-") !== 0 && reloadBeforeBelievingUnpaired()) { return; }
 				show("pair");
 				if (hash.indexOf("pair-") === 0) {
 					el("pair-code").value = hash.slice(5);
@@ -350,6 +399,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				}
 				return;
 			}
+			notePaired();
 			startPresence();
 			if (hash.indexOf("session_") === 0) {
 				openChat(hash.slice(8));
@@ -552,6 +602,9 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		state.chatId = chatId;
 		state.messages = [];
 		state.working = false;
+		state.more = false;
+		state.earlierFor = "";
+		state.parts = null;
 		el("chat-title").textContent = "";
 		el("chat-folder").textContent = "";
 		el("messages").textContent = "";
@@ -593,7 +646,12 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			if (epoch !== state.epoch) { return; }
 			state.cursor = body.cursor || 0;
 			state.emptyPolls = 0;
-			return send({ kind: "sync", payload: { label: DISPLAY_LABEL } });
+			// Cline Cubed: the request is named, and says how much of the chat this phone loads; the chat
+			// whole that answers it carries that name, and any other is another device's.
+			state.wholeFor = newRequestId();
+			state.earlierFor = "";
+			state.parts = null;
+			return send({ kind: "sync", payload: { label: DISPLAY_LABEL, want: loadMode(), requestId: state.wholeFor } });
 		});
 	}
 
@@ -804,12 +862,29 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	function apply(event) {
 		var payload = event.payload || {};
 		if (event.kind === "snapshot") {
-			state.messages = payload.messages || [];
+			// Cline Cubed: a chat whole another device asked for is not this page's; one from Cline Cubed
+			// code that names no request is taken, as before.
+			if (payload.for !== undefined && payload.for !== state.wholeFor) { return; }
+			var whole = payload.messages || [];
+			if (payload.parts > 1) {
+				// A whole chat larger than one relay request comes in parts; it is shown once all are here.
+				if (!state.parts || state.parts.for !== payload.for) { state.parts = { for: payload.for, count: payload.parts, got: {} }; }
+				state.parts.got[payload.part] = whole;
+				if (Object.keys(state.parts.got).length < state.parts.count) { return; }
+				whole = [];
+				for (var p = 0; p < state.parts.count; p++) { whole = whole.concat(state.parts.got[p] || []); }
+			}
+			state.parts = null;
+			state.messages = whole;
+			state.more = !!payload.more;
+			state.earlierFor = "";
 			state.working = !!payload.working;
 			if (payload.autoApprove) { state.autoApprove = payload.autoApprove; }
 			if (payload.meta) { state.meta = payload.meta; }
 			setTitle(payload);
 		} else if (event.kind === "update") {
+			var inOrder = {};
+			(payload.order || []).forEach(function (ts) { inOrder[ts] = true; });
 			(payload.messages || []).forEach(function (message) {
 				var index = -1;
 				for (var i = 0; i < state.messages.length; i++) { if (state.messages[i].ts === message.ts) { index = i; break; } }
@@ -824,14 +899,29 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 					state.messages[index] = grown;
 					return;
 				}
-				if (index === -1) { state.messages.push(message); } else { state.messages[index] = message; }
+				// A message the page does not hold is taken only when the order places it; a changed message
+				// older than the page holds is not the page's to show.
+				if (index === -1) { if (inOrder[message.ts]) { state.messages.push(message); } } else { state.messages[index] = message; }
 			});
-			// The chat's own order: anything not in it is gone from the chat, and is dropped here too.
+			// Cline Cubed: the order covers the chat's latest messages. What the page holds before the first of
+			// them stays; from there on the order is the chat's, and anything not in it is gone from the chat.
+			// A page that does not hold that first message has a copy that no longer follows: it asks for the
+			// chat whole. An empty order is a chat with no messages.
 			if (payload.order) {
-				var position = {};
-				payload.order.forEach(function (ts, i) { position[ts] = i; });
-				state.messages = state.messages.filter(function (message) { return position[message.ts] !== undefined; });
-				state.messages.sort(function (a, b) { return position[a.ts] - position[b.ts]; });
+				if (!payload.order.length) {
+					state.messages = [];
+				} else {
+					var first = -1;
+					for (var f = 0; f < state.messages.length; f++) { if (state.messages[f].ts === payload.order[0]) { first = f; break; } }
+					if (first === -1) {
+						state.wholeNeeded = true;
+					} else {
+						var byTs = {};
+						state.messages.forEach(function (message) { byTs[message.ts] = message; });
+						var kept = state.messages.slice(0, first).filter(function (message) { return !inOrder[message.ts]; });
+						state.messages = kept.concat(payload.order.map(function (ts) { return byTs[ts]; }).filter(Boolean));
+					}
+				}
 			}
 			state.working = !!payload.working;
 			if (payload.autoApprove) { state.autoApprove = payload.autoApprove; }
@@ -844,6 +934,17 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 					sheet.noteWait = true;
 				}
 			}
+		} else if (event.kind === "earlier") {
+			// Cline Cubed: the messages before the oldest the page holds, answering its own ask only.
+			if (!payload.for || payload.for !== state.earlierFor) { return; }
+			state.earlierFor = "";
+			if (state.earlierTimer) { clearTimeout(state.earlierTimer); state.earlierTimer = null; }
+			if (payload.missing) { state.wholeNeeded = true; return; }
+			var held = {};
+			state.messages.forEach(function (message) { held[message.ts] = true; });
+			state.messages = (payload.messages || []).filter(function (message) { return !held[message.ts]; }).concat(state.messages);
+			state.more = !!payload.more;
+			state.keepPlace = true;
 		} else if (event.kind === "notice") {
 			pending.compact = null;
 			sheet.note = payload.text || "";
@@ -1071,9 +1172,10 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		}
 		// at: when the message was made (Unix ms), shown as the reply's time; absent for a message
 		// from an older chat's history, which then shows no time.
-		function reply(kind, text, at) {
+		// ts: the message the reply is drawn from, which names its element (see render).
+		function reply(kind, text, at, ts) {
 			group = null;
-			if (String(text).trim()) { items.push({ type: "reply", kind: kind, text: text, at: at }); }
+			if (String(text).trim()) { items.push({ type: "reply", kind: kind, text: text, at: at, ts: ts }); }
 		}
 		state.messages.forEach(function (message) {
 			var text = message.text || "";
@@ -1089,13 +1191,13 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				return;
 			}
 			if (message.type === "say") {
-				if (message.say === "user_feedback" || message.say === "task") { reply("you", text + images, message.createdAt); return; }
-				if (message.say === "text") { reply("model", text + images, message.createdAt); return; }
+				if (message.say === "user_feedback" || message.say === "task") { reply("you", text + images, message.createdAt, message.ts); return; }
+				if (message.say === "text") { reply("model", text + images, message.createdAt, message.ts); return; }
 				// A reply in Plan mode is plan_completion_result; in Act mode, completion_result.
-				if (message.say === "completion_result" || message.say === "plan_completion_result") { reply("done", text, message.createdAt); return; }
-				if (message.say === "error") { reply("error", text); return; }
+				if (message.say === "completion_result" || message.say === "plan_completion_result") { reply("done", text, message.createdAt, message.ts); return; }
+				if (message.say === "error") { reply("error", text, undefined, message.ts); return; }
 				// Information, not a problem: a quiet line, never drawn as an error.
-				if (message.say === "notice") { reply("notice", text); return; }
+				if (message.say === "notice") { reply("notice", text, undefined, message.ts); return; }
 				if (message.say === "command") {
 					lastCommand = commandStep(message);
 					addStep(lastCommand);
@@ -1125,17 +1227,17 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			}
 			if (message.ask === "followup" || message.ask === "plan_mode_respond") {
 				var parsed = parseJson(text);
-				reply("model", parsed ? (parsed.question || parsed.response || text) : text, message.createdAt);
+				reply("model", parsed ? (parsed.question || parsed.response || text) : text, message.createdAt, message.ts);
 				// The question's choices, as VS Code shows them, while it is still the chat's last message and
 				// so still waiting for an answer.
 				var choices = parsed && Array.isArray(parsed.options) ? parsed.options.filter(function (option) { return typeof option === "string" && option.trim(); }) : [];
 				if (choices.length && last && last.ts === message.ts && !message.partial && !parsed.selected) {
 					group = null;
-					items.push({ type: "choices", options: choices });
+					items.push({ type: "choices", options: choices, ts: message.ts });
 				}
 				return;
 			}
-			if (message.ask === "api_req_failed") { reply("error", text || "The request to the model failed."); }
+			if (message.ask === "api_req_failed") { reply("error", text || "The request to the model failed.", undefined, message.ts); }
 		});
 		return items;
 	}
@@ -1220,87 +1322,159 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		return label;
 	}
 
+	/** Cline Cubed: the name of an item's element: the message it is drawn from, or a step group's first step. */
+	function itemKey(item) {
+		if (item.type === "group") { return "g:" + item.key; }
+		return item.type.charAt(0) + ":" + item.ts;
+	}
+
+	/** Everything an item's element shows; an item whose look is unchanged keeps its element. */
+	function itemLook(item) {
+		if (item.type === "reply") { return JSON.stringify([item.kind, item.text, item.at]); }
+		if (item.type === "group") { return JSON.stringify([groupLabel(item.steps)]); }
+		if (item.type === "choices") { return JSON.stringify(item.options); }
+		var decided = pending.decision && pending.decision.ts === item.ts ? pending.decision.approve : null;
+		return JSON.stringify([item.waiting.title, item.waiting.body, decided]);
+	}
+
+	/** Builds the element for one item. */
+	function drawItem(item) {
+		if (item.type === "reply") {
+			var node = document.createElement("div");
+			if (item.kind === "you") {
+				node.className = "reply you";
+				node.textContent = item.text;
+			} else {
+				node.className = "reply md " + item.kind;
+				renderMarkdown(node, item.text);
+			}
+			var stamp = timeLabel(item.at);
+			if (stamp) { node.insertBefore(stamp, node.firstChild); }
+			return node;
+		} else if (item.type === "choices") {
+			// A tap answers as a tap in VS Code does: the option's text, with anything typed in the box
+			// after it, sent the way a typed message goes.
+			var list = document.createElement("div");
+			list.className = "choices";
+			item.options.forEach(function (option) {
+				var choice = document.createElement("button");
+				choice.type = "button";
+				choice.className = "choice";
+				choice.textContent = option;
+				choice.onclick = function () {
+					var input = el("message-input");
+					var typed = input.value.trim();
+					input.value = option + (typed ? ": " + typed : "");
+					el("composer").dispatchEvent(new Event("submit", { cancelable: true }));
+				};
+				list.appendChild(choice);
+			});
+			return list;
+		} else if (item.type === "group") {
+			var row = document.createElement("button");
+			row.type = "button";
+			row.className = "steps";
+			var glyph = document.createElement("span");
+			glyph.className = "glyph";
+			glyph.textContent = "☰";
+			var label = document.createElement("span");
+			label.textContent = groupLabel(item.steps) + "  ›";
+			row.appendChild(glyph);
+			row.appendChild(label);
+			row.onclick = function () { openSheet(item.key, 0); };
+			return row;
+		} else if (item.type === "waiting") {
+			var card = document.createElement("div");
+			card.className = "waiting";
+			var what = document.createElement("div");
+			what.className = "what";
+			what.textContent = "Waiting on you";
+			var title = document.createElement("div");
+			title.textContent = item.waiting.title;
+			card.appendChild(what);
+			card.appendChild(title);
+			if (item.waiting.body) {
+				var pre = document.createElement("pre");
+				pre.className = "box";
+				pre.textContent = item.waiting.body;
+				card.appendChild(pre);
+			}
+			var decide = document.createElement("div");
+			decide.className = "decide";
+			decide.appendChild(decisionButton("Approve", true, item.ts));
+			decide.appendChild(decisionButton("Deny", false, item.ts));
+			card.appendChild(decide);
+			return card;
+		}
+	}
+
 	function render() {
 		var box = el("messages");
 		var nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
-		box.textContent = "";
+		var heightBefore = document.body.scrollHeight;
+		var scrolledBefore = window.scrollY;
 		var items = layout();
-		items.forEach(function (item) {
-			if (item.type === "reply") {
-				var node = document.createElement("div");
-				if (item.kind === "you") {
-					node.className = "reply you";
-					node.textContent = item.text;
-				} else {
-					node.className = "reply md " + item.kind;
-					renderMarkdown(node, item.text);
-				}
-				var stamp = timeLabel(item.at);
-				if (stamp) { node.insertBefore(stamp, node.firstChild); }
-				box.appendChild(node);
-			} else if (item.type === "choices") {
-				// A tap answers as a tap in VS Code does: the option's text, with anything typed in the box
-				// after it, sent the way a typed message goes.
-				var list = document.createElement("div");
-				list.className = "choices";
-				item.options.forEach(function (option) {
-					var choice = document.createElement("button");
-					choice.type = "button";
-					choice.className = "choice";
-					choice.textContent = option;
-					choice.onclick = function () {
-						var input = el("message-input");
-						var typed = input.value.trim();
-						input.value = option + (typed ? ": " + typed : "");
-						el("composer").dispatchEvent(new Event("submit", { cancelable: true }));
-					};
-					list.appendChild(choice);
-				});
-				box.appendChild(list);
-			} else if (item.type === "group") {
-				var row = document.createElement("button");
-				row.type = "button";
-				row.className = "steps";
-				var glyph = document.createElement("span");
-				glyph.className = "glyph";
-				glyph.textContent = "☰";
-				var label = document.createElement("span");
-				label.textContent = groupLabel(item.steps) + "  ›";
-				row.appendChild(glyph);
-				row.appendChild(label);
-				row.onclick = function () { openSheet(item.key, 0); };
-				box.appendChild(row);
-			} else if (item.type === "waiting") {
-				var card = document.createElement("div");
-				card.className = "waiting";
-				var what = document.createElement("div");
-				what.className = "what";
-				what.textContent = "Waiting on you";
-				var title = document.createElement("div");
-				title.textContent = item.waiting.title;
-				card.appendChild(what);
-				card.appendChild(title);
-				if (item.waiting.body) {
-					var pre = document.createElement("pre");
-					pre.className = "box";
-					pre.textContent = item.waiting.body;
-					card.appendChild(pre);
-				}
-				var decide = document.createElement("div");
-				decide.className = "decide";
-				decide.appendChild(decisionButton("Approve", true, item.ts));
-				decide.appendChild(decisionButton("Deny", false, item.ts));
-				card.appendChild(decide);
-				box.appendChild(card);
-			}
+		// Cline Cubed: each item keeps the element already drawn for it while what it shows is the same, so
+		// an update rebuilds only the items that changed; new items, and earlier ones above, are added.
+		var nodes = [];
+		// Above the messages, whether earlier ones are on their way or the chat starts here.
+		if (state.earlierFor || (!state.more && state.messages.length)) {
+			var edge = document.createElement("div");
+			edge.className = "chat-edge";
+			edge.textContent = state.earlierFor ? "Loading earlier\u2026" : "Start of chat";
+			nodes.push(edge);
+		}
+		var drawn = {};
+		items.forEach(function (item, index) {
+			var key = itemKey(item);
+			if (drawn[key]) { key += "#" + index; }
+			var look = itemLook(item);
+			var kept = state.drawn[key];
+			var node = kept && kept.look === look ? kept.node : drawItem(item);
+			drawn[key] = { look: look, node: node };
+			nodes.push(node);
 		});
+		state.drawn = drawn;
+		for (var n = 0; n < nodes.length; n++) {
+			if (box.childNodes[n] !== nodes[n]) { box.insertBefore(nodes[n], box.childNodes[n] || null); }
+		}
+		while (box.childNodes.length > nodes.length) { box.removeChild(box.lastChild); }
 		el("working").classList.toggle("hidden", !state.working);
 		renderSuggestion();
 		renderContext();
 		renderAuto();
 		if (sheet.open) { renderSheet(items); }
-		if (nearBottom) { window.scrollTo(0, document.body.scrollHeight); }
+		if (state.keepPlace) {
+			// Earlier messages went in above: the reader stays on what they were reading.
+			state.keepPlace = false;
+			window.scrollTo(0, scrolledBefore + (document.body.scrollHeight - heightBefore));
+		} else if (nearBottom) { window.scrollTo(0, document.body.scrollHeight); }
+		// A chat that does not fill the screen cannot be scrolled up, so earlier messages are asked for here too.
+		setTimeout(loadEarlierIfNear, 0);
 	}
+
+	/**
+	 * Cline Cubed: asks for the batch before the oldest message the page holds, when the chat has earlier
+	 * messages, the reader is near the top (or the chat does not fill the screen), and no ask is waiting.
+	 * An ask with no answer in EARLIER_WAIT_MS may be made again.
+	 */
+	function loadEarlierIfNear() {
+		if (!state.chatId || !state.more || state.earlierFor || !state.messages.length || state.parts) { return; }
+		var fills = document.body.scrollHeight > window.innerHeight + 10;
+		if (fills && window.scrollY > EARLIER_NEAR_TOP_PX) { return; }
+		var requestId = newRequestId();
+		state.earlierFor = requestId;
+		state.earlierTimer = setTimeout(function () {
+			state.earlierTimer = null;
+			if (state.earlierFor === requestId) { state.earlierFor = ""; render(); }
+		}, EARLIER_WAIT_MS);
+		send({ kind: "earlier", payload: { before: state.messages[0].ts, requestId: requestId } }).catch(function () {
+			if (state.earlierFor === requestId) { state.earlierFor = ""; }
+		});
+		render();
+	}
+
+	window.addEventListener("scroll", loadEarlierIfNear, { passive: true });
 
 	/**
 	 * The suggested reply the extension sent for this chat, shown as VS Code's chat box shows it: in
@@ -2113,7 +2287,15 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	el("menu-button").onclick = function () {
 		el("theme-menu-label").textContent = document.documentElement.getAttribute("data-theme") === "light" ? "Dark mode" : "Light mode";
 		el("copy-link-label").textContent = "Copy link";
+		el("load-menu-label").textContent = loadMode() === "all" ? "Load as I scroll" : "Load the whole chat";
 		el("menu").classList.toggle("hidden");
+	};
+
+	// Cline Cubed: switches how this phone loads a chat, keeps the choice, and asks for the chat whole again.
+	el("load-menu-button").onclick = function () {
+		closeMenu();
+		try { window.localStorage.setItem(LOAD_KEY, loadMode() === "all" ? "latest" : "all"); } catch (error) {}
+		if (state.chatId) { askWhole(state.epoch).catch(handleFailure); }
 	};
 
 	el("ring").onclick = function () { openModeSheet("context"); };

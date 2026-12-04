@@ -22,6 +22,12 @@ interface ContextWindowProgressProps extends ContextWindowInfoProps {
 	useAutoCondense: boolean
 	lastApiReqTotalTokens?: number
 	contextWindow?: number
+	/**
+	 * Cline Cubed: the share of the context window at which automatic compaction fires, sent by the
+	 * extension from the SDK's own `resolveCompactionTriggerTokens` (the figure the Remote Control
+	 * page counts toward). Absent: the bar is drawn without the compaction point.
+	 */
+	compactionRatio?: number
 	onSendMessage?: (command: string, files: string[], images: string[]) => void
 }
 
@@ -59,6 +65,7 @@ ConfirmationDialog.displayName = "ConfirmationDialog"
 
 const ContextWindow: React.FC<ContextWindowProgressProps> = ({
 	contextWindow = 0,
+	compactionRatio,
 	lastApiReqTotalTokens = 0,
 	onSendMessage,
 	useAutoCondense,
@@ -103,12 +110,20 @@ const ContextWindow: React.FC<ContextWindowProgressProps> = ({
 		if (!contextWindow) {
 			return null
 		}
+		const hasCompactionPoint = compactionRatio !== undefined && compactionRatio > 0 && compactionRatio < 1
+		const compactAt = hasCompactionPoint ? contextWindow * compactionRatio : undefined
 		return {
 			percentage: (lastApiReqTotalTokens / contextWindow) * 100,
 			max: contextWindow,
 			used: lastApiReqTotalTokens,
+			compactAt,
+			// Where compaction fires, as a share of the bar.
+			compactAtPercent: hasCompactionPoint ? compactionRatio * 100 : undefined,
+			// How far toward compaction, rounded as the Remote Control page rounds it.
+			towardCompaction:
+				compactAt === undefined ? undefined : Math.min(100, Math.round((lastApiReqTotalTokens / compactAt) * 100)),
 		}
-	}, [contextWindow, lastApiReqTotalTokens])
+	}, [contextWindow, lastApiReqTotalTokens, compactionRatio])
 
 	const debounceCloseHover = useCallback((e: React.MouseEvent) => {
 		e.preventDefault()
@@ -159,11 +174,13 @@ const ContextWindow: React.FC<ContextWindowProgressProps> = ({
 								<ContextWindowSummary
 									cacheReads={cacheReads}
 									cacheWrites={cacheWrites}
+									compactAt={tokenData.compactAt}
 									contextWindow={tokenData.max}
 									percentage={tokenData.percentage}
 									tokensIn={tokensIn}
 									tokensOut={tokensOut}
 									tokenUsed={tokenData.used}
+									towardCompaction={tokenData.towardCompaction}
 								/>
 							</HoverCardContent>
 							<HoverCardTrigger asChild>
@@ -173,6 +190,17 @@ const ContextWindow: React.FC<ContextWindowProgressProps> = ({
 									className="relative w-full text-foreground context-window-progress brightness-100"
 									onFocus={handleFocus}
 									ref={progressBarRef}>
+									{tokenData.compactAtPercent !== undefined && (
+										// The stretch past the compaction point, tinted red under the track's own
+										// gray: drawn first, so the track and the white fill paint over it, and
+										// compaction fires when the fill reaches this zone.
+										<div
+											aria-hidden="true"
+											className="absolute inset-y-0 right-0 rounded-r-full bg-error/40"
+											data-testid="context-window-past-compaction"
+											style={{ left: `${tokenData.compactAtPercent}%` }}
+										/>
+									)}
 									<Progress
 										aria-label="Context window usage progress"
 										color="success"

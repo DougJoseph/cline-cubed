@@ -234,4 +234,63 @@ describe("messageReducer — deterministic", () => {
 			expect(tsList(s)).toContain(2)
 		})
 	})
+
+	describe("messageReducer — a same-epoch snapshot sets the drawn order", () => {
+		const prompt = (ts: number, seq: number): ClineMessage => ({
+			ts,
+			type: "say",
+			say: "user_feedback",
+			text: "prompt",
+			seq,
+			epoch: 1,
+		})
+
+		it("a reply that arrived before its prompt is put back below it by the next snapshot", () => {
+			let s = createReplicaState()
+			s = applyStateSnapshot(s, [msg(1, 1, 1, false, "task"), msg(2, 2, 1, false, "first reply")], 1, 1)
+			// The reply to the second prompt reaches the webview before the prompt's own row.
+			s = applyMessage(s, msg(4, 4, 1, true, "second reply"))
+			s = applyMessage(s, prompt(1796288763004, 3))
+			expect(texts(s)).toEqual(["task", "first reply", "second reply", "prompt"])
+
+			s = applyStateSnapshot(
+				s,
+				[
+					msg(1, 1, 1, false, "task"),
+					msg(2, 2, 1, false, "first reply"),
+					prompt(1796288763004, 3),
+					msg(4, 4, 1, true, "second reply"),
+				],
+				1,
+				2,
+			)
+			expect(texts(s)).toEqual(["task", "first reply", "prompt", "second reply"])
+		})
+
+		it("messages the snapshot does not hold yet stay after its messages, in their current order", () => {
+			let s = createReplicaState()
+			s = applyMessage(s, msg(3, 3, 1, false, "c"))
+			s = applyMessage(s, msg(7, 7, 1, true, "newer-1"))
+			s = applyMessage(s, msg(1, 1, 1, false, "a"))
+			s = applyMessage(s, msg(8, 8, 1, true, "newer-2"))
+			s = applyStateSnapshot(s, [msg(1, 1, 1, false, "a"), msg(2, 2, 1, false, "b"), msg(3, 3, 1, false, "c")], 1, 1)
+			expect(texts(s)).toEqual(["a", "b", "c", "newer-1", "newer-2"])
+		})
+
+		it("a fresher copy already held is kept when the snapshot carries an older one, in the snapshot's place", () => {
+			let s = createReplicaState()
+			s = applyMessage(s, msg(2, 5, 1, false, "reply, final"))
+			s = applyMessage(s, msg(1, 1, 1, false, "task"))
+			s = applyStateSnapshot(s, [msg(1, 1, 1, false, "task"), msg(2, 4, 1, true, "reply, partial")], 1, 1)
+			expect(texts(s)).toEqual(["task", "reply, final"])
+			expect(s.messages[1].partial).toBe(false)
+		})
+
+		it("a stale snapshot still changes neither the messages nor their order", () => {
+			let s = createReplicaState()
+			s = applyStateSnapshot(s, [msg(1, 1, 1, false, "a"), msg(2, 2, 1, false, "b")], 1, 5)
+			s = applyStateSnapshot(s, [msg(2, 2, 1, false, "b"), msg(1, 1, 1, false, "a")], 1, 4)
+			expect(texts(s)).toEqual(["a", "b"])
+		})
+	})
 })

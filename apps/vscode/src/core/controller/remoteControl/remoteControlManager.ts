@@ -75,8 +75,24 @@ function isHubLockHeld(error: unknown): boolean {
 	return error instanceof Error && error.name === "HubLockHeldError"
 }
 
-/** A page that opens a chat gets at most this many of its most recent messages. */
+/**
+ * How many of a chat's most recent messages are watched for changes, and what a page on older code (one
+ * whose request for the chat whole names no request) is sent as the chat whole.
+ */
 const SNAPSHOT_MESSAGE_LIMIT = 300
+
+/**
+ * Cline Cubed: a page holds a chat in batches of this many messages: the latest batch when it opens the
+ * chat, and the batch before when the reader nears the top. An update's `order` covers the latest batch;
+ * the page keeps what it holds before the first message in it.
+ */
+const PAGE_BATCH = 30
+
+/** A page's name for its own request, echoed on the answer so another page ignores it. */
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/** What a page asked for with its request for the chat whole; `requestId` empty for older page code. */
+type WholeRequest = { want: "latest" | "all"; requestId: string; to: string }
 
 /**
  * The most images one message from the page carries: the number VS Code's chat box allows
@@ -985,7 +1001,7 @@ export class RemoteControlManager {
 				}
 				// A message's ts is an id that is minted again when a chat's history is rendered again, so
 				// the page orders by this list and drops anything not in it, rather than merging by ts.
-				const order = remote.map((message) => message.ts)
+				const order = remote.slice(-PAGE_BATCH).map((message) => message.ts)
 				const orderKey = order.join(",")
 				const meta = await this.meta(view, page.suggestion)
 				const metaKey = JSON.stringify(meta)
@@ -996,10 +1012,21 @@ export class RemoteControlManager {
 					autoKey !== last.autoKey ||
 					metaKey !== last.metaKey
 				if (updateDue) {
+					// Cline Cubed: the order goes only when it changed. A page uses it only when an update
+					// carries it, and otherwise keeps its messages where they are.
+					const orderChanged = orderKey !== last.orderKey
 					events.push({
 						kind: "update",
 						// Cline Cubed: the label lets a page on other code reload itself (see relayChatPage.ts).
-						payload: { messages: changed, order, working: view.working, autoApprove, meta, stamp, label },
+						payload: {
+							messages: changed,
+							...(orderChanged ? { order } : {}),
+							working: view.working,
+							autoApprove,
+							meta,
+							stamp,
+							label,
+						},
 						sentAt: Date.now(),
 					})
 				}
@@ -1032,42 +1059,130 @@ export class RemoteControlManager {
 		}
 	}
 
-	/** A page opened the chat: send it whole (its most recent messages), then only changes from here. */
-	private async sendSnapshot(chatId: string): Promise<void> {
+	/**
+	 * A page opened the chat: send it whole, then only changes from here. A page naming its request gets
+	 * the latest batch, or every message when it asked for all, with `more` saying whether earlier messages
+	 * exist and `for` naming its request; it ignores a chat whole it did not ask for, since the relay may
+	 * give it to every device. A whole chat larger than one relay request goes in parts that fit, and if a
+	 * part cannot be posted the latest batch goes instead, so the page is never left waiting. A page on
+	 * older code names no request and gets the latest 300, as before.
+	 */
+	private async sendSnapshot(chatId: string, request?: WholeRequest): Promise<void> {
 		const view = await this.chatAccess?.view(chatId).catch(() => undefined)
 		if (!view || !this.relay) {
 			return
 		}
 		const page = await this.forPage(view.messages)
-		const messages = messagesForPage(page.messages).map(toRemoteMessage).slice(-SNAPSHOT_MESSAGE_LIMIT)
+		const all = messagesForPage(page.messages).map(toRemoteMessage)
+		const tracked = all.slice(-SNAPSHOT_MESSAGE_LIMIT)
 		const autoApprove = await this.chatAccess?.getAutoApprove().catch(() => undefined)
 		const meta = await this.meta(view, page.suggestion)
 		this.sent.set(chatId, {
-			signatures: new Map(messages.map((message) => [message.ts, signature(message)])),
-			texts: new Map(messages.map((message) => [message.ts, message.text])),
+			signatures: new Map(tracked.map((message) => [message.ts, signature(message)])),
+			texts: new Map(tracked.map((message) => [message.ts, message.text])),
 			working: view.working,
 			title: view.title,
-			orderKey: messages.map((message) => message.ts).join(","),
+			orderKey: tracked
+				.slice(-PAGE_BATCH)
+				.map((message) => message.ts)
+				.join(","),
 			autoKey: JSON.stringify(autoApprove ?? {}),
 			metaKey: JSON.stringify(meta),
 		})
-		await this.relay.post(chatId, [
-			{
-				kind: "snapshot",
-				payload: {
-					messages,
-					working: view.working,
-					autoApprove,
-					title: view.title,
-					workspace: view.workspace,
-					meta,
-					stamp: this.stampFor(chatId),
-					// Cline Cubed: lets a page on other code reload itself (see relayChatPage.ts).
-					label: this.relay.currentDisplayLabel,
+		const named = Boolean(request?.requestId)
+		const messages = !named ? tracked : request?.want === "all" ? all : all.slice(-PAGE_BATCH)
+		const base = {
+			working: view.working,
+			autoApprove,
+			title: view.title,
+			workspace: view.workspace,
+			meta,
+			stamp: this.stampFor(chatId),
+			// Cline Cubed: lets a page on other code reload itself (see relayChatPage.ts).
+			label: this.relay.currentDisplayLabel,
+			...(named ? { more: messages.length < all.length, for: request?.requestId } : {}),
+		}
+		const to = named && request?.to ? { to: request.to } : {}
+		const parts = named && request?.want === "all" ? this.partsThatFit(messages, base) : [messages]
+		if (parts.length <= 1) {
+			await this.relay.post(chatId, [{ kind: "snapshot", payload: { ...base, messages }, sentAt: Date.now(), ...to }])
+			return
+		}
+		for (let part = 0; part < parts.length; part++) {
+			const posted = await this.relay.post(chatId, [
+				{
+					kind: "snapshot",
+					payload: { ...base, messages: parts[part], part, parts: parts.length },
+					sentAt: Date.now(),
+					...to,
 				},
-				sentAt: Date.now(),
-			},
-		])
+			])
+			if (!posted) {
+				const latest = all.slice(-PAGE_BATCH)
+				await this.relay.post(chatId, [
+					{
+						kind: "snapshot",
+						payload: { ...base, messages: latest, more: latest.length < all.length },
+						sentAt: Date.now(),
+						...to,
+					},
+				])
+				return
+			}
+		}
+	}
+
+	/**
+	 * Messages split, in order, into runs that each go in one request the relay takes: under its limit
+	 * (`relayRequestLimit`) with the rest of a chat whole beside them. One run when the limit is not
+	 * known. A single message larger than the limit goes alone.
+	 */
+	private partsThatFit(messages: RemoteMessage[], base: object): RemoteMessage[][] {
+		const limit = relayRequestLimit(this.relay?.server() ?? null)
+		if (!limit) {
+			return [messages]
+		}
+		// The event around the messages: its kind, the rest of the payload, part numbers and the request body.
+		const around =
+			JSON.stringify({ events: [{ kind: "snapshot", payload: { ...base, messages: [], part: 0, parts: 0 } }] }).length + 64
+		const parts: RemoteMessage[][] = []
+		let current: RemoteMessage[] = []
+		let size = around
+		for (const message of messages) {
+			const bytes = Buffer.byteLength(JSON.stringify(message)) + 1
+			if (current.length > 0 && size + bytes > limit) {
+				parts.push(current)
+				current = []
+				size = around
+			}
+			current.push(message)
+			size += bytes
+		}
+		if (current.length > 0) {
+			parts.push(current)
+		}
+		return parts
+	}
+
+	/**
+	 * A page asked for the batch before the oldest message it holds. The answer names its request and goes
+	 * to that device; `missing` when the chat no longer has that message (its history was drawn again),
+	 * and the page then asks for the chat whole.
+	 */
+	private async sendEarlier(chatId: string, before: number, requestId: string, to: string): Promise<void> {
+		const view = await this.chatAccess?.view(chatId).catch(() => undefined)
+		if (!view || !this.relay) {
+			return
+		}
+		const page = await this.forPage(view.messages)
+		const all = messagesForPage(page.messages).map(toRemoteMessage)
+		const at = all.findIndex((message) => message.ts === before)
+		const start = Math.max(0, at - PAGE_BATCH)
+		const payload =
+			at === -1
+				? { for: requestId, missing: true }
+				: { for: requestId, before, messages: all.slice(start, at), more: start > 0 }
+		await this.relay.post(chatId, [{ kind: "earlier", payload, sentAt: Date.now(), ...(to ? { to } : {}) }])
 	}
 
 	private queueInbound(chatId: string, event: RelayEvent): void {
@@ -1094,6 +1209,9 @@ export class RemoteControlManager {
 			mime?: unknown
 			data?: unknown
 			label?: unknown
+			want?: unknown
+			requestId?: unknown
+			before?: unknown
 		}
 		try {
 			if (event.kind === "image") {
@@ -1110,7 +1228,21 @@ export class RemoteControlManager {
 				const labels = this.syncLabels.get(chatId) ?? new Map<string, string>()
 				labels.set(device, typeof reported === "string" ? reported : "")
 				this.syncLabels.set(chatId, labels)
-				await this.sendSnapshot(chatId)
+				const requestId =
+					typeof payload.requestId === "string" && REQUEST_ID.test(payload.requestId) ? payload.requestId : ""
+				await this.sendSnapshot(chatId, { want: payload.want === "all" ? "all" : "latest", requestId, to: device })
+			} else if (
+				event.kind === "earlier" &&
+				typeof payload.before === "number" &&
+				typeof payload.requestId === "string" &&
+				REQUEST_ID.test(payload.requestId)
+			) {
+				await this.sendEarlier(
+					chatId,
+					payload.before,
+					payload.requestId,
+					typeof event.from === "string" ? event.from : "",
+				)
 			} else if (event.kind === "message") {
 				const text = typeof payload.text === "string" ? payload.text : ""
 				const imageIds = Array.isArray(payload.imageIds) ? payload.imageIds : []

@@ -8,6 +8,7 @@ import { Logger } from "@/shared/services/Logger"
 import { getDesktopDir } from "@/utils/path"
 import {
 	buildToolApprovalAskMessage,
+	countUserTurns,
 	extractToolOutputText,
 	historyItemToSessionFields,
 	MessageTranslatorState,
@@ -4385,5 +4386,113 @@ describe("image description lines are never shown", () => {
 		const clineMessages = sdkMessagesToClineMessages(messages)
 
 		expect(clineMessages.some((m) => m.text?.includes("image_description"))).toBe(false)
+	})
+})
+
+// Cline Cubed: how each turn ended is kept in the chat's stored record (`turn-outcomes.ts`), so a
+// reload draws every turn's card or error as it was drawn live, not the final turn's alone.
+describe("each turn keeps its card and its error after a reload", () => {
+	const user = (text: string, mode?: "plan" | "act") =>
+		({ role: "user", content: [{ type: "text", text }], ...(mode ? { uiMode: mode } : {}) }) as SdkMessage
+	const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] }) as SdkMessage
+	const cards = (rows: ReturnType<typeof sdkMessagesToClineMessages>) =>
+		rows.filter((m) => m.say === "completion_result" || m.say === "plan_completion_result").map((m) => [m.say, m.text])
+
+	it("gives every recorded completed turn its card, in its recorded mode", () => {
+		const rows = sdkMessagesToClineMessages([user("one"), reply("First."), user("two"), reply("Second.")], undefined, {
+			finalTurnCompleted: true,
+			turnOutcomes: [
+				{ turn: 1, outcome: "completed", mode: "plan" },
+				{ turn: 2, outcome: "completed", mode: "act" },
+			],
+		})
+
+		expect(cards(rows)).toEqual([
+			["plan_completion_result", "First."],
+			["completion_result", "Second."],
+		])
+	})
+
+	it("without a record, draws only the final turn's card, as before", () => {
+		const rows = sdkMessagesToClineMessages([user("one"), reply("First."), user("two"), reply("Second.")], undefined, {
+			finalTurnCompleted: true,
+		})
+
+		expect(cards(rows)).toEqual([["completion_result", "Second."]])
+	})
+
+	it("a recorded final turn gets its card even when the chat's status is not completed", () => {
+		const rows = sdkMessagesToClineMessages([user("one"), reply("First.")], undefined, {
+			finalTurnCompleted: false,
+			turnOutcomes: [{ turn: 1, outcome: "completed", mode: "act" }],
+		})
+
+		expect(cards(rows)).toEqual([["completion_result", "First."]])
+	})
+
+	it("gives a recorded failed turn its error row back, at its place, and no card", () => {
+		const rows = sdkMessagesToClineMessages([user("one"), user("two"), reply("Second.")], undefined, {
+			finalTurnCompleted: true,
+			turnOutcomes: [
+				{ turn: 1, outcome: "failed", error: "stub-provider: induced failure", at: 1_000 },
+				{ turn: 2, outcome: "completed", mode: "act" },
+			],
+		})
+
+		const errorAt = rows.findIndex(
+			(m) =>
+				m.say === "api_req_started" &&
+				JSON.parse(m.text ?? "{}").streamingFailedMessage === "stub-provider: induced failure",
+		)
+		const secondAt = rows.findIndex((m) => m.say === "user_feedback" && m.text === "two")
+		expect(errorAt).toBeGreaterThan(-1)
+		expect(errorAt).toBeLessThan(secondAt)
+		expect(rows[errorAt].createdAt).toBe(1_000)
+		expect(cards(rows)).toEqual([["completion_result", "Second."]])
+	})
+
+	it("a failed final turn gets its error row and no card", () => {
+		const rows = sdkMessagesToClineMessages([user("one"), reply("First."), user("two")], undefined, {
+			finalTurnCompleted: true,
+			turnOutcomes: [
+				{ turn: 1, outcome: "completed", mode: "act" },
+				{ turn: 2, outcome: "failed", error: "it broke", at: 2_000 },
+			],
+		})
+
+		expect(cards(rows)).toEqual([["completion_result", "First."]])
+		expect(
+			rows.some((m) => m.say === "api_req_started" && JSON.parse(m.text ?? "{}").streamingFailedMessage === "it broke"),
+		).toBe(true)
+	})
+
+	it("counts turns as the rebuild does: a tool result and hook context start no turn", () => {
+		const messages = [
+			user("one"),
+			{ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "read_files", input: {} }] } as SdkMessage,
+			{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } as SdkMessage,
+			reply("First."),
+			user("two"),
+			reply("Second."),
+		]
+
+		expect(countUserTurns(messages as never)).toBe(2)
+	})
+
+	it("live, notes the card a turn ends with, and the error a turn fails with", () => {
+		const agentEvent = (event: Partial<AgentEvent> & { type: string }): CoreSessionEvent =>
+			({ type: "agent_event", payload: { sessionId: "session-1", event: event as AgentEvent } }) as CoreSessionEvent
+
+		const planState = new MessageTranslatorState(undefined, undefined, () => "plan")
+		translateSessionEvent(agentEvent({ type: "content_end", contentType: "text", text: "The plan." }), planState)
+		translateSessionEvent(agentEvent({ type: "done", reason: "completed", text: "", iterations: 1 }), planState)
+		expect(planState.turnOutcome()).toEqual({ outcome: "completed", mode: "plan" })
+
+		const errorState = new MessageTranslatorState()
+		translateSessionEvent(agentEvent({ type: "error", error: { message: "API rate limit exceeded" } as never }), errorState)
+		expect(errorState.turnOutcome()).toMatchObject({ outcome: "failed", error: "API rate limit exceeded" })
+
+		errorState.clearTurnOutcome()
+		expect(errorState.turnOutcome()).toBeUndefined()
 	})
 })

@@ -1,4 +1,5 @@
 import type { AgentEvent, CoreSessionEvent } from "@cline/core"
+import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { refreshClineRecommendedModels } from "@/core/controller/models/refreshClineRecommendedModels"
 import type { StateManager } from "@/core/storage/StateManager"
 import { CLINE_RECOMMENDED_MODELS_FALLBACK } from "@/shared/cline/recommended-models"
@@ -11,6 +12,7 @@ import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailu
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkTaskHistory } from "./sdk-task-history"
+import type { SdkSessionHost } from "./session-host"
 import type { TaskProxy } from "./task-proxy"
 
 function normalizeModelId(modelId: string): string {
@@ -127,7 +129,8 @@ export class SdkSessionEventCoordinator {
 			// isRunning back to false mid-turn (see fireAndForgetSend). Keying on isRunning
 			// alone made the queued turn's real completion look like this straggler, leaving
 			// the phase stuck on "streaming" (endless Thinking).
-			if (!session.isRunning && this.options.getTurnPhase?.(sessionId) === "resumable") {
+			const cancelledStraggler = !session.isRunning && this.options.getTurnPhase?.(sessionId) === "resumable"
+			if (cancelledStraggler) {
 				Logger.debug("[SdkController] turn-complete straggler after cancel; preserving resumable phase")
 			} else if (translator.wasErrorSeen()) {
 				// The turn surfaced a provider error (ask:"api_req_failed" was emitted) —
@@ -137,6 +140,9 @@ export class SdkSessionEventCoordinator {
 				this.options.setTurnPhase?.("completed", undefined, sessionId)
 			} else {
 				this.options.setTurnPhase?.("awaiting_followup", undefined, sessionId)
+			}
+			if (!cancelledStraggler) {
+				this.rememberTurnOutcome(sessionId, session, translator)
 			}
 
 			this.options.sessions.setRunning(false, sessionId)
@@ -214,6 +220,30 @@ export class SdkSessionEventCoordinator {
 			}
 		}
 		return undefined
+	}
+
+	/**
+	 * Cline Cubed: keeps how this turn ended in the chat's stored record (`turn-outcomes.ts`), so a
+	 * reload draws its card or its error as it was drawn live. The outcome is taken now, before the
+	 * next turn clears it; the messages are read from the live session, which holds the turn even
+	 * when the stored transcript lags. Not awaited: the turn's end is not held up by the write.
+	 */
+	private rememberTurnOutcome(
+		sessionId: string,
+		session: { sdkHost: SdkSessionHost },
+		translator: MessageTranslatorState,
+	): void {
+		const outcome = translator.turnOutcome()
+		if (!outcome) {
+			return
+		}
+		const host = session.sdkHost
+		Promise.resolve(host.readLiveMessages ? host.readLiveMessages(sessionId) : host.readMessages(sessionId))
+			.then((messages) => this.options.taskHistory.rememberTurnOutcome(sessionId, messages as SdkMessage[], outcome))
+			.catch((error) => {
+				// UNGATED: this turn's card or error will be missing after a reload.
+				Logger.error(`[SdkController] Failed to keep a turn's outcome for ${sessionId}:`, error)
+			})
 	}
 
 	private zeroCostForFreeClineModel(result: TranslationResult): Promise<void> | undefined {

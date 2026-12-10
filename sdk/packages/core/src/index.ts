@@ -592,8 +592,17 @@ export {
 	toggleDisabledTool,
 	writeGlobalSettings,
 } from "./services/global-settings";
-export type { RelaySettings } from "./services/global-settings";
-export { DEFAULT_RELAY_POLL_INTERVAL_MS } from "./services/global-settings";
+// LOCAL PATCH (2026-12-05): the computer's name and icon on Remote Control (RelayComputerIcon,
+// RelayComputerIconChoice, RELAY_COMPUTER_ICONS), beside the relay exports the fork already had.
+export type {
+	RelayComputerIcon,
+	RelayComputerIconChoice,
+	RelaySettings,
+} from "./services/global-settings";
+export {
+	DEFAULT_RELAY_POLL_INTERVAL_MS,
+	RELAY_COMPUTER_ICONS,
+} from "./services/global-settings";
 export type {
 	MarketplaceActionResult,
 	MarketplaceEntryInput,

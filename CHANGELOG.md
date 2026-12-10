@@ -1,5 +1,72 @@
 # Changelog
 
+## [4.1.36]
+
+### Added
+
+- **Remote Control shows which computer each chat is on.** The phone's list of shared chats is grouped
+  under each computer, as a tree: the computer's icon (laptop, desktop, server or virtual machine), its
+  name and how many chats it shares, with that computer's chats beneath it. The computer with the newest
+  activity comes first, and so does the newest chat within each. Tap a computer's heading to fold its
+  chats away; each phone remembers which are folded. An open chat names its computer at the top, before
+  its folder. The name defaults to the computer's own network name and the icon to the kind of computer
+  it detects; both can be changed under **Relay settings** in the Remote Control popover ("Name shown on
+  Remote Control" and "Icon"). A chat shared by an older version of Cline Cubed is listed under
+  "Computer not named".
+- **Search the shared chats on the phone.** The search icon beside "Your shared chats" opens a box that
+  narrows the list to chats whose names hold every word typed, in any case, across every computer.
+- **Start a new chat from the phone.** A "+ New Cline Cubed Session" button on the list of shared chats
+  starts a new chat from the phone. With more than one VS Code window connected, it asks which one,
+  grouped by computer. The new chat opens in front in that window, and its first message, with images if
+  any, starts it.
+- **Devices on the phone.** A "Devices" section at the top of the list of shared chats shows each
+  computer with Cline Cubed connected, and that computer's folders beneath it; tap a folder to start a new
+  chat there. "+ Add device" shows how to connect another computer, with this relay's address (never its
+  key). Each VS Code window has a setting in the Remote Control popover, "Let your phone start new chats
+  here", on by default; with it off, the window is not listed and the phone cannot start chats in it.
+  The section now starts folded, showing only "Devices" and the number of computers; tap it to open or
+  fold it. Each phone remembers whether it was left open or folded (choice remembered).
+- **A paired device keeps itself paired.** Each paired browser makes a key of its own, which never
+  leaves that browser. If the browser loses its pairing, the Remote Control page pairs itself again with
+  that key and goes on showing the chats, and the device keeps its place in Devices. A device removed in
+  Devices cannot pair itself again.
+- **The Cline Cubed log records what happens on Remote Control.** Each pair code made, each device
+  paired or removed, each message, approval and new-chat request from a device (with the device's name,
+  never the message text), a wrong pair code sent to the relay, a relay that answers again after failing
+  and how long it was down, and the errors the Remote Control page itself met on each device.
+
+### Changed
+
+- **A device nobody paired by hand is removed.** A new device is kept only if it was paired with a code
+  asked for in the Remote Control popover, or shows the key of a device already paired. One code admits
+  one device, and only one that paired after the code was asked for; asking for a new code closes the
+  unused place of an earlier one. Any other is removed within a minute, nothing it sends is applied in
+  the meantime, and the removal is logged and noted in the popover. The devices accepted are kept on the
+  relay, so after a window reload or a restart only those are accepted and any other is judged the same
+  way. The first time this version runs, the devices already paired are accepted.
+- **Five wrong pair codes lock pairing from that address for an hour**, and the Remote Control popover
+  says when a wrong pair code was sent to the relay. The popover's notes stay until cleared with the ×
+  beside them.
+- **The Remote Control page runs only its own script.** The relay sends the page with a content security
+  policy that names the page's scripts, so the browser refuses any script that is not the page's own.
+
+### Fixed
+
+- **A paired phone was asked to pair again.** A phone whose browser had lost its pairing showed "Pair
+  this device". It now pairs itself again; where it cannot, the pair screen says what happened.
+- **Remote Control slowed as more chats were shared.** Sharing or unsharing a chat, renaming one, and
+  the check of the shared chats' names every 5 seconds each read every shared chat's messages, so with
+  twenty or so shared chats each took two to four seconds, and while that check ran nothing reached the
+  phone. Only the chats' names are read now.
+- **The relay link stopped for good after five failed tries in a row.** After the relay could not be
+  reached for a short while, the Remote Control popover went on saying "Cannot reach the relay" until
+  Remote Control was turned off and on. It now keeps trying every 30 seconds until the relay answers.
+- **Two computers on different builds replaced each other's chat display code.** Each computer sent its
+  own chat display code whenever the relay held a different one, so the phone's page switched between
+  the two builds. The code's label now carries its build time, and a computer replaces the relay's code
+  only when its own build is newer. When a computer on an older build puts its code back, the newer
+  computer asks whether to put the newer code back.
+
 ## [4.1.35]
 
 ### Changed

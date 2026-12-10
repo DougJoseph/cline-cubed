@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto"
 import { RELAY_UNREACHABLE_PREFIX } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
+import type { ComputerIdentity } from "./computerIdentity"
 import { chatDisplayCodeFor, chatDisplayDocumentFor, RELAY_PROTOCOL } from "./relayBundle"
-import { PAGE_LABEL_TOKEN, PAGE_SENT_AT_TOKEN } from "./relayChatPage"
+import { DISPLAY_SOURCE_TOKEN, INSTALLED_BASE_TOKEN, PAGE_LABEL_TOKEN, PAGE_SENT_AT_TOKEN } from "./relayChatPage"
+import { DeviceKeyKeeper, type DeviceKeyRelay, pagePolicy, RELAY_KEY_STORES, type StoreRecord } from "./relayDeviceKeys"
 
 export type RelayLinkState = "idle" | "connecting" | "connected" | "failed"
 
@@ -28,6 +30,11 @@ export type RelayLinkStatus = {
 	 * in plain words; "" when none was asked, the relay cannot check itself, or the check could not be reached.
 	 */
 	checkFinding: string
+	/**
+	 * Notes the popover keeps until the person clears them (`clearNotes`): a wrong pair code sent to the
+	 * relay, and a device removed because nobody paired it by hand. "" when there are none.
+	 */
+	notes: string
 }
 
 /** What the relay's `check` route answers. */
@@ -66,7 +73,7 @@ export function selfCheckFinding(check: RelaySelfCheck): string {
 /** update-needed: a relay from before automatic updates; behind: older, with automatic updates off;
  *  update-failed: sending it the current chat display code failed; newer-base: a relay whose installed
  *  base lists no abilities (4.1.32), which keeps working while a newer installed base is available. */
-export type RelayNoticeKind = "" | "update-needed" | "behind" | "update-failed" | "newer-base"
+export type RelayNoticeKind = "" | "update-needed" | "behind" | "update-failed" | "newer-base" | "newer-display"
 
 /** What `health` says about the relay. A relay from before protocol numbers reports neither display field. */
 type RelayHealth = {
@@ -143,8 +150,47 @@ export function relayRequestLimit(details: RelayServerDetails | null): number | 
  * code's SHA-256, such as `4.1.33+3fa9c21b`, so code rebuilt under the same version number still
  * differs from what the relay holds. Both installed bases take `^[0-9A-Za-z.+-]{1,40}$`.
  */
-export function displayLabel(version: string, html: string): string {
-	return `${version}+${createHash("sha256").update(html).digest("hex").slice(0, 8)}`
+export function displayLabel(version: string, html: string, buildTime?: number): string {
+	const label = `${version}+${createHash("sha256").update(html).digest("hex").slice(0, 8)}`
+	return buildTime !== undefined && Number.isSafeInteger(buildTime) && buildTime > 0
+		? `${label}+${buildTime.toString(36)}`
+		: label
+}
+
+/** When this build was made, in seconds, as `esbuild.mjs` writes it in; undefined in a build without it. */
+export function buildTimeOfThisBuild(): number | undefined {
+	const value = Number(process.env.CLINE_CUBED_BUILD_TIME)
+	return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * Which of two chat display labels is from the newer build: above 0 when `a` is, below 0 when `b` is, 0
+ * when neither is. The version is compared part by part as numbers, then the build time; a label without
+ * a build time is older than one with, at the same version. null when either cannot be read, so the
+ * relay's code is replaced as before.
+ */
+export function compareDisplayLabels(a: string, b: string): number | null {
+	const read = (label: string) => {
+		const [version, hash, stamp] = label.split("+")
+		const parts = (version ?? "").split(".")
+		if (!hash || parts.some((part) => !/^[0-9]+$/.test(part))) {
+			return null
+		}
+		const time = stamp === undefined ? -1 : Number.parseInt(stamp, 36)
+		return Number.isNaN(time) ? null : { parts: parts.map(Number), time }
+	}
+	const left = read(a)
+	const right = read(b)
+	if (!left || !right) {
+		return null
+	}
+	for (let i = 0; i < Math.max(left.parts.length, right.parts.length); i++) {
+		const diff = (left.parts[i] ?? 0) - (right.parts[i] ?? 0)
+		if (diff !== 0) {
+			return diff
+		}
+	}
+	return left.time - right.time
 }
 
 /** The chat display code with the time it is sent written in, for its About to show. */
@@ -188,12 +234,59 @@ function relayCan(health: RelayHealth, ability: string): boolean {
  * The stores Cline Cubed keeps in a relay's table. `chats`: each shared chat's name and whether it
  * is working, written by Cline Cubed and read by a paired device holding the right to read, for the
  * page's list of chats. `presence`: a record each paired device writes for itself while a page is
- * open, read by Cline Cubed alone, for when each device was last heard from.
+ * open, read by Cline Cubed alone, for when each device was last heard from. `windows`: a record
+ * each VS Code window with Remote Control connected writes for itself every minute (its computer and
+ * folder), read by a paired device with the right to read, so the page can offer a new chat in it; a
+ * closed or sleeping window's record lapses after three minutes. `requests`: a new chat asked for
+ * from the page, naming the window, written by a paired device with the right to send and read by
+ * Cline Cubed alone, which removes each one as it takes it.
  */
 export const RELAY_STORES = {
 	chats: { shape: "records", read: "right:read", write: "key", seconds: 86400, max: 1000 },
 	presence: { shape: "records", read: "key", write: "owner", seconds: 600, max: 1000 },
+	windows: { shape: "records", read: "right:read", write: "key", seconds: 180, max: 1000 },
+	requests: { shape: "records", read: "key", write: "right:send", seconds: 120, max: 50 },
 } as const
+
+/**
+ * The relay's own settings Cline Cubed asks for: how many wrong pair codes are accepted before pairing
+ * locks, and for how many seconds it stays locked. Kept in the table's `settings`, with any others there.
+ */
+export const RELAY_SETTINGS = { pairAttempts: 5, pairLockSeconds: 3600 } as const
+
+/** Every store Cline Cubed keeps in a relay's table: the chat list's, and those a device's own key needs. */
+const TABLE_STORES = { ...RELAY_STORES, ...RELAY_KEY_STORES }
+
+/** How often the device list is looked at for a new device, each device's pairing file is kept, and the pages' logs and the page's policy are read. */
+const DEVICE_WATCH_MS = 5_000
+const DEVICE_CODES_MS = 60_000
+const PAGE_LOGS_MS = 60_000
+const PAGE_POLICY_HEADER = "Content-Security-Policy"
+/** Text only the chat page carries, so a host's verification page is never mistaken for it. */
+const CHAT_PAGE_MARK = 'id="pair-view"'
+
+/** How often the relay's `check` is read while the link is up. */
+const RELAY_WATCH_MS = 60_000
+/** The relay's files, named in its `check`, that report a change to pairing. */
+const PAIR_ATTEMPTS_FILE = "pair-attempts.json"
+const DEVICES_FILE = "devices.json"
+
+/** A time in seconds, as a person reads it: month, day, 12-hour clock. */
+function seconds12Hour(seconds: number): string {
+	return new Date(Number(seconds) * 1000).toLocaleString("en-US", {
+		month: "short",
+		day: "numeric",
+		hour: "numeric",
+		minute: "2-digit",
+	})
+}
+
+/** How often a window rewrites its record in the `windows` store, well inside the store's three minutes. */
+const WINDOW_RECORD_MS = 60_000
+/** How often a window reads the `requests` store for a new chat asked for in it. */
+const REQUESTS_EVERY_MS = 3_000
+/** A new chat's id on the relay: the request's own id, of the form the page makes. */
+export const NEW_CHAT_ID = /^new_[a-f0-9]{24}$/
 
 /** A chat's name and whether it is working, as the events being sent state them; what they do not state is left out. */
 function chatStateOf(events: RelayEvent[]): { name?: string; working?: boolean } {
@@ -220,6 +313,8 @@ export type RelayLinkOptions = {
 	extensionVersion: string
 	/** Send the relay this version's chat display code when its copy is older. On unless set false. */
 	autoUpdate?: boolean
+	/** When this build was made, in seconds, carried in its display label; `buildTimeOfThisBuild()` unless set. */
+	buildTime?: number
 	pollIntervalMs?: number
 	/**
 	 * This VS Code window's id: made once per workspace and kept in its storage (`windowIdFrom`), so it is the
@@ -228,8 +323,29 @@ export type RelayLinkOptions = {
 	 * no record names a window and every shared chat is polled.
 	 */
 	windowId?: string
+	/**
+	 * The computer this window runs on, as Remote Control shows it: written into every shared chat's record,
+	 * so the page can group the chats under the computer they are on. Without one, records carry none.
+	 */
+	computer?: ComputerIdentity
+	/** This window's workspace folder, as its record in the `windows` store names it. */
+	folder?: string
+	/**
+	 * Whether a paired device may start a new chat in this window; true unless set. With it false the window
+	 * does not list itself in the `windows` store and takes no request naming it.
+	 */
+	newChatsAllowed?: boolean
+	/**
+	 * A new chat a paired device asked for in this window, by the request's id and the device that wrote
+	 * it. The request is already removed from the relay when this is called, so it is taken once.
+	 */
+	onNewChatRequest?: (requestId: string, from: string) => void
 	/** How often the relay's `health` is read again while an update notice stands; five seconds unless set. */
 	healthRereadMs?: number
+	/** How often the relay's `check` is read while the link is up; sixty seconds unless set. */
+	watchMs?: number
+	/** The longest wait between tries while the relay keeps failing; thirty seconds unless set. */
+	backoffCeilingMs?: number
 	/** An event a paired device sent into one shared chat. */
 	onChatEvent?: (chatId: string, event: RelayEvent) => void
 	/** A gap: the relay dropped events for one chat before they were read. */
@@ -250,7 +366,11 @@ const DEFAULT_POLL_MS = 1500
 /** Reported while the relay is reached but could not save a chat's data. */
 export const RELAY_CANNOT_SAVE = "relay_save_failed: the relay could not save its data"
 
-/** Past this many consecutive failures the link stops retrying and reports itself unreachable. */
+/**
+ * Past this many consecutive failures the link tries at the longest wait, and logs a failure only when its
+ * text changes. It never stops trying: a relay down for half a minute would otherwise leave the link down
+ * until Remote Control was turned off and on.
+ */
 const FAILURE_CEILING = 5
 const BACKOFF_CEILING_MS = 30_000
 /**
@@ -258,6 +378,11 @@ const BACKOFF_CEILING_MS = 30_000
  * health check, and nothing is waiting on it; the usual interval is back as soon as a chat is shared.
  */
 const IDLE_POLL_MS = 30_000
+/**
+ * Cline Cubed: the wait between polls while no chat is shared but this window is listed in the `windows`
+ * store, so a new chat asked for from the page is taken within seconds rather than half a minute.
+ */
+const LISTED_IDLE_POLL_MS = 5_000
 
 /** How long the check of a saved Relay URL may take before the address is reported as not answering. */
 const PROBE_TIMEOUT_MS = 5_000
@@ -368,12 +493,31 @@ export class RelayLink {
 	private readonly url: URL
 	private readonly key: string
 	private readonly extensionVersion: string
+	private readonly buildTime?: number
+	/** This build's chat display label for this relay, once `keepDisplayCurrent` has worked it out. */
+	private ownDisplayLabel?: string
 	/** Cline Cubed: the label of the chat display code the relay is known to hold from this extension, if any. */
 	private heldDisplayLabel?: string
 	private readonly autoUpdate: boolean
 	private readonly pollIntervalMs: number
 	private readonly healthRereadMs: number
+	private readonly backoffCeilingMs: number
+	private readonly watchMs: number
+	/** When the link first failed in the run of failures now standing, and how many tries failed; 0 when it is up. */
+	private downSince = 0
+	private failedTries = 0
+	/** The text of the last failure logged, so a relay that stays down is not logged on every try. */
+	private lastFailureLogged = ""
 	private readonly windowId: string
+	private readonly computer?: ComputerIdentity
+	private readonly windowFolder: string
+	private readonly onNewChatRequest?: (requestId: string, from: string) => void
+	/** New chats asked for from the page whose first message has not come yet; their records say so. */
+	private readonly pendingChats = new Set<string>()
+	/** When this window's record was last written to the `windows` store, and the requests last read. */
+	private windowRecordAt = 0
+	private newChatsAllowed: boolean
+	private requestsReadAt = 0
 	/** The chats this window has claimed and no other window has claimed since; their records name this window. */
 	private readonly owned = new Set<string>()
 	/** The chats whose records named another window when the records were last read; this window writes none of them. */
@@ -409,10 +553,17 @@ export class RelayLink {
 		this.url = url
 		this.key = options.key
 		this.extensionVersion = options.extensionVersion
+		this.buildTime = options.buildTime ?? buildTimeOfThisBuild()
 		this.autoUpdate = options.autoUpdate !== false
 		this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS
 		this.healthRereadMs = options.healthRereadMs ?? HEALTH_REREAD_MS
+		this.backoffCeilingMs = options.backoffCeilingMs ?? BACKOFF_CEILING_MS
+		this.watchMs = options.watchMs ?? RELAY_WATCH_MS
 		this.windowId = options.windowId ?? ""
+		this.computer = options.computer
+		this.windowFolder = options.folder ?? ""
+		this.newChatsAllowed = options.newChatsAllowed !== false
+		this.onNewChatRequest = options.onNewChatRequest
 		this.onChatEvent = options.onChatEvent
 		this.onChatGap = options.onChatGap
 		this.onStatus = options.onStatus
@@ -429,6 +580,7 @@ export class RelayLink {
 			displayVersion: "",
 			displaySource: "",
 			checkFinding: "",
+			notes: "",
 		}
 	}
 
@@ -491,6 +643,28 @@ export class RelayLink {
 	}
 
 	/**
+	 * The label of older chat display code the relay holds in place of this build's, or undefined. Asked
+	 * when a page reports the label of the code it runs: only a label older than this build's leads to one
+	 * read of `health`, which confirms what the relay holds now.
+	 */
+	async olderDisplayOnRelay(pageLabel: string): Promise<string | undefined> {
+		const own = this.ownDisplayLabel
+		const pageOrder = own ? compareDisplayLabels(pageLabel, own) : null
+		if (!own || pageOrder === null || pageOrder >= 0) {
+			return undefined
+		}
+		const health = await this.checkHealth()
+		const held = health.displayVersion ?? health.version ?? ""
+		const order = compareDisplayLabels(held, own)
+		return order !== null && order < 0 ? held : undefined
+	}
+
+	/** Sends this build's chat display code to a relay that holds older code, as connecting does. */
+	async putDisplayBack(): Promise<void> {
+		await this.keepDisplayCurrent(await this.checkHealth())
+	}
+
+	/**
 	 * GET /health needs no credential. A relay is refused only when its protocol, its routes and what
 	 * they answer, differs from this extension's; a different Cline Cubed version alone is no reason. A
 	 * relay from before protocol numbers reports none and speaks protocol 1.
@@ -541,13 +715,28 @@ export class RelayLink {
 		// own shell around the code, so it gets the code alone.
 		const whole = relayCan(health, "page")
 		const html = whole ? chatDisplayDocumentFor(this.extensionVersion) : chatDisplayCodeFor(this.extensionVersion)
-		const label = displayLabel(this.extensionVersion, html)
+		const label = displayLabel(this.extensionVersion, html, this.buildTime)
+		this.ownDisplayLabel = label
 		// Cline Cubed: what the relay serves is not known to be this code until it is seen to hold it or
 		// has taken it, so the label is given out only then.
 		this.heldDisplayLabel = undefined
 		if (current === label) {
 			this.heldDisplayLabel = label
 			this.report(noticeWhenCurrent(health))
+			return
+		}
+		// Code from a newer build stays: replacing it would put this older code back on the page, and the
+		// newer computer would replace it again when it next connected.
+		const order = compareDisplayLabels(current, label)
+		if (order !== null && order > 0) {
+			const theirs = versionOf(current)
+			this.report({
+				notice:
+					theirs === this.extensionVersion
+						? `The relay's chat display code is from a newer build of Cline Cubed v${theirs} than this one, so it is left in place. Install that build on this computer to match.`
+						: `The relay's chat display code is from a newer Cline Cubed (v${theirs}) than this one (v${this.extensionVersion}), so it is left in place. Install v${theirs} on this computer to match.`,
+				noticeKind: "newer-display",
+			})
 			return
 		}
 		if (!this.autoUpdate) {
@@ -563,18 +752,24 @@ export class RelayLink {
 			return
 		}
 		try {
+			// The send time and the label go in after the label is worked out, so they never make the code look new.
+			const sent = withSendTime(withLabel(html, label), Date.now())
+			// The page's policy allows scripts by hash, so the new code's scripts are allowed before the
+			// relay starts serving them: no page is served under a policy that refuses its own script.
+			await this.keepPagePolicy([
+				sent
+					.split(INSTALLED_BASE_TOKEN)
+					.join(health.version ?? "")
+					.split(DISPLAY_SOURCE_TOKEN)
+					.join("sent"),
+			])
 			await this.request("relay_display", this.route("display"), {
 				method: "POST",
 				headers: this.headers(),
-				// The send time and the label go in after the label is worked out, so they never make the code look new.
-				body: JSON.stringify(
-					whole
-						? { version: label, html: withSendTime(withLabel(html, label), Date.now()), whole: true }
-						: { version: label, html: withSendTime(withLabel(html, label), Date.now()) },
-				),
+				body: JSON.stringify(whole ? { version: label, html: sent, whole: true } : { version: label, html: sent }),
 			})
 			this.heldDisplayLabel = label
-			Logger.info(`Relay ${this.status.host}: chat display code updated from ${current || "none"} to ${label}`)
+			Logger.record(`Relay ${this.status.host}: chat display code updated from ${current || "none"} to ${label}`)
 			this.report({ ...noticeWhenCurrent(health), displayVersion: this.extensionVersion, displaySource: "sent" })
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error)
@@ -612,7 +807,7 @@ export class RelayLink {
 				headers: this.headers(),
 			})
 			this.serverDetails = details
-			Logger.info(
+			Logger.record(
 				`Relay ${this.status.host}: PHP ${details.phpVersion} (${details.phpInterface}) on ${details.webServer || "an unnamed web server"}`,
 			)
 		} catch (error) {
@@ -659,9 +854,19 @@ export class RelayLink {
 				return
 			}
 		}
-		const value: { name: string; working: boolean; window?: string } = { name: chat.name, working: chat.working }
+		const value: { name: string; working: boolean; window?: string; computer?: ComputerIdentity; pending?: true } = {
+			name: chat.name,
+			working: chat.working,
+		}
+		// A new chat still waiting for its first message: the page opens it, and leaves it out of the list.
+		if (this.pendingChats.has(chatId)) {
+			value.pending = true
+		}
 		if (this.windowId && this.owned.has(chatId)) {
 			value.window = this.windowId
+		}
+		if (this.computer) {
+			value.computer = { name: this.computer.name, kind: this.computer.kind }
 		}
 		const key = JSON.stringify(value)
 		if (key === chat.recorded) {
@@ -732,6 +937,137 @@ export class RelayLink {
 	}
 
 	/**
+	 * Marks a new chat as waiting for its first message, or no longer waiting, and writes its record again
+	 * when it is shared, so the page knows to leave it out of the list.
+	 */
+	async setChatPending(chatId: string, pending: boolean): Promise<void> {
+		if (pending === this.pendingChats.has(chatId)) {
+			return
+		}
+		if (pending) {
+			this.pendingChats.add(chatId)
+		} else {
+			this.pendingChats.delete(chatId)
+		}
+		const chat = this.chats.get(chatId)
+		if (chat && this.status.state === "connected") {
+			chat.recorded = ""
+			await this.recordChat(chatId)
+		}
+	}
+
+	/**
+	 * Whether this window lists itself in the `windows` store: only with a window id, on a relay with a table,
+	 * while new chats are allowed here.
+	 */
+	private listsWindow(): boolean {
+		return this.windowId !== "" && this.newChatsAllowed && this.can("table")
+	}
+
+	/**
+	 * Lets a paired device start new chats in this window, or stops it. Stopping removes the window's record
+	 * from the `windows` store; allowing them again lists it on the next poll.
+	 */
+	setNewChatsAllowed(allowed: boolean): void {
+		if (allowed === this.newChatsAllowed) {
+			return
+		}
+		if (!allowed) {
+			// Removed while still listed, so the removal is sent.
+			this.removeWindowRecord()
+		}
+		this.newChatsAllowed = allowed
+		this.windowRecordAt = 0
+		// A poll waiting out the idle interval would leave the window unlisted for up to 30 s.
+		if (allowed && this.timer) {
+			this.scheduleNextPoll(this.pollIntervalMs)
+		}
+	}
+
+	/**
+	 * Writes this window's record in the `windows` store (its computer and folder) once a minute, so a page
+	 * can offer a new chat in it. A failure is logged and tried again on a later poll.
+	 */
+	private async keepWindowRecord(): Promise<void> {
+		if (!this.listsWindow() || Date.now() - this.windowRecordAt < WINDOW_RECORD_MS) {
+			return
+		}
+		const value: { folder: string; computer?: ComputerIdentity } = { folder: this.windowFolder }
+		if (this.computer) {
+			value.computer = { name: this.computer.name, kind: this.computer.kind }
+		}
+		try {
+			await this.request("relay_store_write", this.route("store", "windows", this.windowId), {
+				method: "POST",
+				headers: this.headers(),
+				body: JSON.stringify({ value }),
+			})
+			this.windowRecordAt = Date.now()
+		} catch (error) {
+			Logger.warn(`Relay could not list this window: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	/**
+	 * Takes the new chats asked for in this window: each request naming this window is removed from the
+	 * relay first, so it is never taken twice, then handed on. Requests naming another window are left
+	 * for it. A failed read is logged and tried again later.
+	 */
+	private async takeRequests(): Promise<void> {
+		if (!this.listsWindow() || !this.onNewChatRequest || Date.now() - this.requestsReadAt < REQUESTS_EVERY_MS) {
+			return
+		}
+		this.requestsReadAt = Date.now()
+		let records: Record<string, { value?: { window?: unknown }; by?: unknown }>
+		try {
+			const body = await this.request<{ records?: Record<string, { value?: { window?: unknown }; by?: unknown }> }>(
+				"relay_store_read",
+				this.route("store", "requests"),
+				{ method: "GET", headers: this.headers() },
+			)
+			records = body.records ?? {}
+		} catch (error) {
+			Logger.warn(`Relay could not read the new chats asked for: ${error instanceof Error ? error.message : String(error)}`)
+			return
+		}
+		for (const [requestId, record] of Object.entries(records)) {
+			if (record?.value?.window !== this.windowId) {
+				continue
+			}
+			try {
+				await this.request("relay_store_remove", `${this.route("store", "requests", requestId)}&remove=1`, {
+					method: "POST",
+					headers: this.headers(),
+				})
+			} catch (error) {
+				Logger.warn(
+					`Relay could not take new chat request ${requestId}: ${error instanceof Error ? error.message : String(error)}`,
+				)
+				continue
+			}
+			if (!NEW_CHAT_ID.test(requestId)) {
+				Logger.warn(`Relay dropped a new chat request with an id of the wrong form: ${requestId}`)
+				continue
+			}
+			this.onNewChatRequest(requestId, typeof record.by === "string" ? record.by : "")
+		}
+	}
+
+	/** Removes this window's record from the `windows` store as Remote Control stops; a failure is left to lapse. */
+	private removeWindowRecord(): void {
+		if (!this.listsWindow() || this.windowRecordAt === 0) {
+			return
+		}
+		this.windowRecordAt = 0
+		void this.request("relay_store_remove", `${this.route("store", "windows", this.windowId)}&remove=1`, {
+			method: "POST",
+			headers: this.headers(),
+		}).catch((error) =>
+			Logger.warn(`Relay could not remove this window's record: ${error instanceof Error ? error.message : String(error)}`),
+		)
+	}
+
+	/**
 	 * The chats paired devices may see. A chat dropped from the list is removed from the relay; a new
 	 * one, or a renamed one, is registered on the next poll.
 	 */
@@ -740,6 +1076,7 @@ export class RelayLink {
 		for (const chatId of [...this.chats.keys()]) {
 			if (!wanted.has(chatId)) {
 				this.chats.delete(chatId)
+				this.pendingChats.delete(chatId)
 				if (this.status.state === "connected") {
 					await this.request("relay_session_remove", this.route("session", chatId, "remove"), {
 						method: "POST",
@@ -794,7 +1131,22 @@ export class RelayLink {
 
 	/** A single-use code a device types, or reads from a QR code, to pair with this relay. */
 	async createPairingCode(): Promise<{ code: string; expiresInSeconds: number }> {
-		return this.request("relay_pair_code", this.route("pair-code"), { method: "POST", headers: this.headers() })
+		const made = await this.request<{ code: string; expiresInSeconds: number }>("relay_pair_code", this.route("pair-code"), {
+			method: "POST",
+			headers: this.headers(),
+		})
+		Logger.record(`Relay ${this.status.host}: a pair code was made, good for ${made.expiresInSeconds} seconds`)
+		if (this.deviceKeysUsable()) {
+			// Every window learns a device may now be typed in by hand, so none removes it as unknown.
+			try {
+				await this.deviceKeys.notePairingOpen(made.expiresInSeconds)
+			} catch (error) {
+				Logger.warn(
+					`Relay ${this.status.host}: could not record that a pair code is out: ${error instanceof Error ? error.message : String(error)}`,
+				)
+			}
+		}
+		return made
 	}
 
 	async listDevices(): Promise<RelayDevice[]> {
@@ -837,6 +1189,9 @@ export class RelayLink {
 			method: "POST",
 			headers: this.headers(),
 		})
+		Logger.record(`Relay ${this.status.host}: device ${deviceId} was removed`)
+		await this.forgetDeviceKeys(deviceId)
+		await this.watchRelay(true)
 	}
 
 	/** Whether the relay said it can do this when the link last connected. */
@@ -850,6 +1205,9 @@ export class RelayLink {
 			method: "POST",
 			headers: this.headers(),
 		})
+		Logger.record(`Relay ${this.status.host}: all devices were removed (${body.removed ?? 0})`)
+		await this.forgetDeviceKeys("")
+		await this.watchRelay(true)
 		return body.removed ?? 0
 	}
 
@@ -944,6 +1302,8 @@ export class RelayLink {
 	 */
 	async start(): Promise<RelayLinkStatus> {
 		this.stopped = false
+		this.watched = null
+		this.watchedAt = 0
 		this.report({ state: "connecting", error: "", lastAttemptAt: Date.now(), consecutiveFailures: 0 })
 		try {
 			const health = await this.checkHealth()
@@ -953,6 +1313,7 @@ export class RelayLink {
 				chat.registeredName = null
 			}
 			await this.syncChats()
+			await this.keepWindowRecord()
 			// Stopped while it waited: it reports nothing more. Its owner has already moved on, and a
 			// late "connected" would be taken for the state of whatever link replaced it.
 			if (this.stopped) {
@@ -962,12 +1323,13 @@ export class RelayLink {
 			if (!standing) {
 				this.selfCheckAsked = false
 			}
+			this.noteAnswering()
 			this.report({
 				state: "connected",
 				error: "",
 				consecutiveFailures: 0,
 				lastAttemptAt: Date.now(),
-				...(standing ? {} : { checkFinding: "" }),
+				...(standing ? {} : this.clearedFinding()),
 			})
 			this.scheduleNextPoll(this.pollIntervalMs)
 			return this.currentStatus()
@@ -979,8 +1341,57 @@ export class RelayLink {
 		}
 	}
 
+	/** Logs that the relay answered again, when it was down, with how long. Called as the link reports itself connected. */
+	private noteAnswering(): void {
+		if (this.downSince === 0) {
+			return
+		}
+		const seconds = Math.round((Date.now() - this.downSince) / 1000)
+		Logger.record(
+			`Relay ${this.status.host}: answering again after ${this.failedTries} failed ${this.failedTries === 1 ? "try" : "tries"}, down for ${seconds} seconds`,
+		)
+		this.downSince = 0
+		this.failedTries = 0
+	}
+
 	/** Whether the relay's own check was already asked for the failure or problem now standing. */
 	private selfCheckAsked = false
+	/** What the relay's self-check found for a standing problem; it goes when the problem clears. */
+	private selfFinding = ""
+	/** The note of a wrong pair code; it stays until the person clears it. */
+	private pairNote = ""
+	/** The note of a device removed because nobody paired it by hand; it stays until the person clears it. */
+	private deviceNote = ""
+	/** The notes line the popover shows: the pair-code note, then the removed-device note. */
+	private shownNotes(): string {
+		return [this.pairNote, this.deviceNote].filter(Boolean).join(" ")
+	}
+	/** Forgets the self-check's finding, as a cleared problem does, and answers the line the popover then shows. */
+	private clearedFinding(): { checkFinding: string } {
+		this.selfFinding = ""
+		return { checkFinding: "" }
+	}
+
+	/** The person cleared the popover's notes: the wrong-code and removed-device notes go until something new happens. */
+	clearNotes(): void {
+		if (!this.pairNote && !this.deviceNote) {
+			return
+		}
+		this.pairNote = ""
+		this.deviceNote = ""
+		Logger.record(`Relay ${this.status.host}: the popover's notes were cleared`)
+		if (!this.stopped) {
+			this.report({ notes: "" })
+		}
+	}
+
+	/** What the relay's `check` showed last: each file's change time, the failures seen, the devices known. null before the first reading. */
+	private watched: {
+		changedAt: Map<string, number>
+		failures: Set<string>
+		devices: Map<string, string>
+	} | null = null
+	private watchedAt = 0
 
 	/**
 	 * Asks the relay to check itself, once for the failure or problem now standing, on a relay that
@@ -1004,6 +1415,7 @@ export class RelayLink {
 				} recorded failure(s)${(check.failures ?? []).length ? `: ${JSON.stringify((check.failures ?? []).slice(-5))}` : ""}`,
 			)
 			if (!this.stopped) {
+				this.selfFinding = finding
 				this.report({ checkFinding: finding })
 			}
 		} catch (error) {
@@ -1013,11 +1425,286 @@ export class RelayLink {
 		}
 	}
 
+	/**
+	 * Reads the relay's `check` once a minute while the link is up (`own`: at once, after this extension
+	 * changed the devices itself, so that change is not reported as someone else's). The first reading is
+	 * the baseline and logs nothing. After it: a moved `pair-attempts.json` is a wrong pair code, logged
+	 * and put in the popover's line; each failure not seen before is logged; a moved `devices.json` not
+	 * caused by this extension is read, and each device that appeared or went is logged by name.
+	 */
+	private async watchRelay(own = false): Promise<void> {
+		if (this.stopped || !this.can("check")) {
+			return
+		}
+		const now = Date.now()
+		if (!own && this.watchedAt !== 0 && now - this.watchedAt < this.watchMs) {
+			return
+		}
+		this.watchedAt = now
+		const host = this.status.host
+		try {
+			const check = await this.request<RelaySelfCheck>("relay_check", this.route("check"), {
+				method: "GET",
+				headers: this.headers(),
+			})
+			const changedAt = new Map<string, number>()
+			for (const file of Array.isArray(check.files) ? check.files : []) {
+				if (file && typeof file.name === "string") {
+					changedAt.set(file.name, Number(file.changedAt))
+				}
+			}
+			const failures = Array.isArray(check.failures) ? check.failures : []
+			const failureKey = (failure: { at: number; route: string; error: string }) =>
+				`${failure.at}|${failure.route}|${failure.error}`
+			const before = this.watched
+			if (!before) {
+				this.watched = {
+					changedAt,
+					failures: new Set(failures.map(failureKey)),
+					devices: changedAt.has(DEVICES_FILE) ? await this.deviceNamesById() : new Map(),
+				}
+				return
+			}
+			const moved = (name: string) => changedAt.has(name) && changedAt.get(name) !== before.changedAt.get(name)
+			if (moved(PAIR_ATTEMPTS_FILE)) {
+				const when = seconds12Hour(changedAt.get(PAIR_ATTEMPTS_FILE) as number)
+				Logger.warn(`Relay ${host}: a wrong pair code was sent at ${when}`)
+				this.pairNote = `A wrong pair code was sent to the relay at ${when}.`
+				if (!this.stopped) {
+					this.report({ notes: this.shownNotes() })
+				}
+			}
+			for (const failure of failures) {
+				const key = failureKey(failure)
+				if (!before.failures.has(key)) {
+					before.failures.add(key)
+					Logger.warn(
+						`Relay ${host}: it recorded a failure at ${seconds12Hour(failure.at)}: ${failure.error}${failure.route ? ` (${failure.route})` : ""}`,
+					)
+				}
+			}
+			if (moved(DEVICES_FILE)) {
+				const listed = await this.deviceNamesById()
+				if (!own) {
+					for (const [id, name] of listed) {
+						if (!before.devices.has(id)) {
+							Logger.record(`Relay ${host}: the device "${name}" appeared`)
+						}
+					}
+					for (const [id, name] of before.devices) {
+						if (!listed.has(id)) {
+							Logger.record(`Relay ${host}: the device "${name}" went`)
+						}
+					}
+				}
+				before.devices = listed
+			}
+			before.changedAt = changedAt
+		} catch (error) {
+			Logger.warn(`Relay ${host}: its check could not be read: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	/** The paired devices' names by id, as the relay lists them now; the last known list when it cannot be read. */
+	private async deviceNamesById(): Promise<Map<string, string>> {
+		try {
+			const body = await this.request<{ devices?: RelayDevice[] }>("relay_devices", this.route("devices"), {
+				method: "GET",
+				headers: this.headers(),
+			})
+			return new Map((body.devices ?? []).map((device) => [device.id, device.name]))
+		} catch (error) {
+			Logger.warn(
+				`Relay ${this.status.host}: could not read the devices: ${error instanceof Error ? error.message : String(error)}`,
+			)
+			return this.watched?.devices ?? new Map()
+		}
+	}
+
+	/**
+	 * Keeps the chat page's Content-Security-Policy allowing exactly the scripts of the page the relay
+	 * serves, read back from the relay, with those of `coming` documents too. Sent only when the policy
+	 * held lacks one of them. Nothing is sent when what the relay's address answers is not the chat
+	 * page, as when the host shows a verification page. Throws when the policy could not be read or set.
+	 */
+	private async keepPagePolicy(coming: string[] = []): Promise<void> {
+		if (!this.autoUpdate || !this.can("headers")) {
+			return
+		}
+		const folder = this.url.pathname.replace(/\/+$/, "").replace(/\/index\.php$/i, "")
+		const response = await fetch(new URL(`${folder}/`, this.url.origin).toString())
+		const served = await response.text()
+		if (!response.ok || !served.includes(CHAT_PAGE_MARK)) {
+			return
+		}
+		const icon = /<img src="(https:\/\/[^"]+)"/.exec(served)?.[1] ?? ""
+		const wanted = pagePolicy([served, ...coming], icon)
+		const stored = await this.request<{ headers?: Record<string, string> }>("relay_headers", this.route("headers"), {
+			method: "GET",
+			headers: this.headers(),
+		})
+		const headers = stored.headers ?? {}
+		const held = headers[PAGE_POLICY_HEADER] ?? ""
+		const scripts = (policy: string) => policy.match(/'sha256-[^']+'/g) ?? []
+		const rest = (policy: string) => policy.replace(/script-src [^;]*/, "")
+		if (rest(held) === rest(wanted) && scripts(wanted).every((hash) => held.includes(hash))) {
+			return
+		}
+		await this.request("relay_headers", this.route("headers"), {
+			method: "POST",
+			headers: this.headers(),
+			body: JSON.stringify({ headers: { ...headers, [PAGE_POLICY_HEADER]: wanted } }),
+		})
+		Logger.record(`Relay ${this.status.host}: the chat page's policy now allows ${scripts(wanted).length} script(s) by hash`)
+	}
+
+	/** Whether the relay can hold what a device's own key needs: stores, assets and the device list. */
+	private deviceKeysUsable(): boolean {
+		return this.can("stores") && this.can("assets") && this.can("devices")
+	}
+
+	private readonly deviceKeys = new DeviceKeyKeeper(this.deviceKeyRelay())
+	private deviceKeysAt = { watch: 0, codes: 0, logs: 0 }
+
+	/** Whether what this device sends is left unapplied: it is new and has not yet shown its key. */
+	deviceHeld(deviceId: string): boolean {
+		return this.deviceKeys.isHeld(deviceId)
+	}
+
+	/** Runs each of the keeper's passes when its time has come. Called from the poll, so only while the link is up. */
+	private async keepDeviceKeys(): Promise<void> {
+		if (this.stopped || this.deviceKeysBusy || !this.deviceKeysUsable()) {
+			return
+		}
+		this.deviceKeysBusy = true
+		try {
+			await this.runDeviceKeyPasses()
+		} finally {
+			this.deviceKeysBusy = false
+		}
+	}
+
+	private deviceKeysBusy = false
+
+	private async runDeviceKeyPasses(): Promise<void> {
+		const now = Date.now()
+		if (now - this.deviceKeysAt.watch >= DEVICE_WATCH_MS) {
+			this.deviceKeysAt.watch = now
+			await this.deviceKeys.pass("watchDevices")
+		}
+		if (now - this.deviceKeysAt.codes >= DEVICE_CODES_MS) {
+			this.deviceKeysAt.codes = now
+			await this.deviceKeys.pass("keepCodes")
+		}
+		if (now - this.deviceKeysAt.logs >= PAGE_LOGS_MS) {
+			this.deviceKeysAt.logs = now
+			await this.deviceKeys.pass("readPageLogs")
+			await this.keepPagePolicy().catch((error) =>
+				Logger.warn(
+					`Relay ${this.status.host}: could not check the chat page's policy: ${error instanceof Error ? error.message : String(error)}`,
+				),
+			)
+		}
+	}
+
+	/** A removed device's key and pairing file go with it; "" for every device. */
+	private async forgetDeviceKeys(deviceId: string): Promise<void> {
+		if (!this.deviceKeysUsable()) {
+			return
+		}
+		try {
+			await (deviceId ? this.deviceKeys.forget(deviceId) : this.deviceKeys.forgetAll())
+		} catch (error) {
+			Logger.error(
+				`Relay ${this.status.host}: could not remove the key and pairing file of a removed device: ${error instanceof Error ? error.message : String(error)}`,
+			)
+		}
+	}
+
+	/** The relay as the device-key keeper uses it: each call one request to a route the relay already has. */
+	private deviceKeyRelay(): DeviceKeyRelay {
+		const send = <T>(prefix: string, url: string, method: string, body?: unknown) =>
+			this.request<T>(prefix, url, {
+				method,
+				headers: this.headers(),
+				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			})
+		const removing = (url: string) => `${url}&remove=1`
+		return {
+			host: () => this.status.host,
+			listDevices: async () =>
+				(await send<{ devices?: (RelayDevice & { rights?: string[] })[] }>("relay_devices", this.route("devices"), "GET"))
+					.devices ?? [],
+			removeDevice: async (deviceId) => {
+				await send("relay_device_remove", this.route("devices", deviceId, "remove"), "POST")
+			},
+			setDeviceRights: async (deviceId, rights) => {
+				await send("relay_device_rights", this.route("devices", deviceId, "rights"), "POST", { rights })
+			},
+			createPairingCode: () => send("relay_pair_code", this.route("pair-code"), "POST"),
+			readRecords: async (store) =>
+				(await send<{ records?: Record<string, StoreRecord> }>("relay_store_read", this.route("store", store), "GET"))
+					.records ?? {},
+			writeRecord: async (store, id, value) => {
+				await send("relay_store_write", this.route("store", store, id), "POST", { value })
+			},
+			removeRecord: async (store, id) => {
+				await send("relay_store_remove", removing(this.route("store", store, id)), "POST", {})
+			},
+			readValue: async (store) =>
+				(await send<{ value?: unknown }>("relay_store_read", this.route("store", store), "GET")).value,
+			writeValue: async (store, value) => {
+				await send("relay_store_write", this.route("store", store), "POST", { value })
+			},
+			readAsset: async (name) => {
+				// Read as anyone may read it, with no credential.
+				const response = await fetch(this.route("asset", name))
+				return response.ok ? await response.json() : null
+			},
+			listAssets: async () =>
+				((await send<{ assets?: { name: string }[] }>("relay_assets", this.route("assets"), "GET")).assets ?? []).map(
+					(asset) => asset.name,
+				),
+			writeAsset: async (name, type, body) => {
+				const response = await fetch(`${this.route("asset", name)}&type=${encodeURIComponent(type)}`, {
+					method: "POST",
+					headers: { Authorization: `Bearer ${this.key}`, "Content-Type": type },
+					body,
+				})
+				if (!response.ok) {
+					throw new Error(`relay_asset_write_${response.status}`)
+				}
+			},
+			removeAsset: async (name) => {
+				await send("relay_asset_remove", this.route("asset", name, "remove"), "POST")
+			},
+			proofSecret: () => this.key,
+			note: (text) => {
+				this.deviceNote = text
+				if (!this.stopped) {
+					this.report({ notes: this.shownNotes() })
+				}
+			},
+		}
+	}
+
 	private handleFailure(error: unknown): RelayLinkStatus {
 		const message = error instanceof Error ? error.message : String(error)
 		const failures = this.status.consecutiveFailures + 1
-		const backoff = Math.min(this.pollIntervalMs * 2 ** (failures - 1), BACKOFF_CEILING_MS)
-		Logger.warn(`Relay link failed (${this.status.host}): ${message}`)
+		if (this.downSince === 0) {
+			this.downSince = Date.now()
+		}
+		this.failedTries += 1
+		const backoff = Math.min(this.pollIntervalMs * 2 ** (failures - 1), this.backoffCeilingMs)
+		if (failures <= FAILURE_CEILING || message !== this.lastFailureLogged) {
+			Logger.warn(`Relay link failed (${this.status.host}): ${message}`)
+			this.lastFailureLogged = message
+		}
+		if (failures === FAILURE_CEILING) {
+			Logger.warn(
+				`Relay ${this.status.host}: ${FAILURE_CEILING} failures in a row; trying every ${Math.round(this.backoffCeilingMs / 1000)} seconds until it answers`,
+			)
+		}
 		this.report({
 			state: "failed",
 			error: message,
@@ -1026,14 +1713,8 @@ export class RelayLink {
 			nextPollInMs: backoff,
 		})
 		void this.askSelfCheck()
-		if (!this.stopped && failures < FAILURE_CEILING) {
+		if (!this.stopped) {
 			this.scheduleNextPoll(backoff)
-		} else if (this.timer) {
-			clearTimeout(this.timer)
-			this.timer = null
-			this.report({
-				error: `${RELAY_UNREACHABLE_PREFIX}gave up retrying ${this.status.host}, last attempt ${new Date(this.status.lastAttemptAt).toISOString()}`,
-			})
 		}
 		return this.currentStatus()
 	}
@@ -1050,6 +1731,11 @@ export class RelayLink {
 		await this.keepTable()
 		await this.keepDisplayCurrent(health)
 		await this.keepPageHeaders(health)
+		await this.keepPagePolicy().catch((error) =>
+			Logger.error(
+				`Relay ${this.status.host}: could not set the chat page's policy: ${error instanceof Error ? error.message : String(error)}`,
+			),
+		)
 		await this.readServerDetails(health)
 	}
 
@@ -1070,16 +1756,17 @@ export class RelayLink {
 			)
 			const settings = held.table?.settings ?? {}
 			const stores = held.table?.stores ?? {}
-			const missing = Object.entries(RELAY_STORES).some(
+			const missing = Object.entries(TABLE_STORES).some(
 				([name, store]) => JSON.stringify(stores[name]) !== JSON.stringify(store),
 			)
-			if (!missing) {
+			const settingsDiffer = Object.entries(RELAY_SETTINGS).some(([name, value]) => settings[name] !== value)
+			if (!missing && !settingsDiffer) {
 				return
 			}
 			await this.request("relay_table_write", this.route("table"), {
 				method: "POST",
 				headers: this.headers(),
-				body: JSON.stringify({ settings, stores: { ...stores, ...RELAY_STORES } }),
+				body: JSON.stringify({ settings: { ...settings, ...RELAY_SETTINGS }, stores: { ...stores, ...TABLE_STORES } }),
 			})
 		} catch (error) {
 			Logger.warn(`Relay could not take Cline Cubed's stores: ${error instanceof Error ? error.message : String(error)}`)
@@ -1103,7 +1790,7 @@ export class RelayLink {
 			abilities.length !== this.abilities.length ||
 			abilities.some((ability) => !this.abilities.includes(ability))
 		if (changed) {
-			Logger.info(`Relay ${this.status.host}: its index.php is now v${health.version ?? "unknown"}`)
+			Logger.record(`Relay ${this.status.host}: its index.php is now v${health.version ?? "unknown"}`)
 			await this.applyHealth(health)
 		}
 	}
@@ -1169,6 +1856,8 @@ export class RelayLink {
 					cursors[chatId] = chat.cursor
 				}
 			}
+			await this.keepWindowRecord()
+			await this.takeRequests()
 			if (Object.keys(cursors).length === 0) {
 				await this.checkHealth()
 			} else {
@@ -1208,22 +1897,28 @@ export class RelayLink {
 				}
 			}
 			await this.rereadHealthIfNoticed()
+			await this.watchRelay()
+			// Not waited for: the upkeep is several requests, and the next poll does not wait behind them.
+			void this.keepDeviceKeys()
 			const standing = this.problemStanding(cannotSave)
 			if (!standing) {
 				// A problem that has cleared: the next one is checked afresh.
 				this.selfCheckAsked = false
 			}
+			this.noteAnswering()
 			this.report({
 				state: "connected",
 				error: cannotSave ? RELAY_CANNOT_SAVE : "",
 				consecutiveFailures: 0,
 				lastAttemptAt: Date.now(),
-				...(standing ? {} : { checkFinding: "" }),
+				...(standing ? {} : this.clearedFinding()),
 			})
 			if (cannotSave) {
 				void this.askSelfCheck()
 			}
-			this.scheduleNextPoll(this.chats.size === 0 ? IDLE_POLL_MS : this.pollIntervalMs)
+			this.scheduleNextPoll(
+				this.chats.size > 0 ? this.pollIntervalMs : this.listsWindow() ? LISTED_IDLE_POLL_MS : IDLE_POLL_MS,
+			)
 		} catch (error) {
 			this.handleFailure(error)
 		}
@@ -1255,6 +1950,9 @@ export class RelayLink {
 	}
 
 	stop(): void {
+		if (!this.stopped && this.status.state === "connected") {
+			this.removeWindowRecord()
+		}
 		this.stopped = true
 		if (this.timer) {
 			clearTimeout(this.timer)

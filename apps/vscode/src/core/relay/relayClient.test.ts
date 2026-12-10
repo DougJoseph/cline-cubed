@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { chatDisplayCodeFor, RELAY_PROTOCOL } from "./relayBundle"
 import {
+	compareDisplayLabels,
 	displayLabel,
 	newerBaseNotice,
 	phpSizeInBytes,
@@ -218,6 +219,14 @@ const startStubRelay = (
 			json(response, 200, { devices })
 			return
 		}
+		if (request.method === "POST" && route === "pair-code") {
+			json(response, 200, { code: "ABCD-1234", expiresInSeconds: 600 })
+			return
+		}
+		if (request.method === "POST" && /^devices\/[A-Za-z0-9_-]+\/remove$/.test(route)) {
+			json(response, 200, { ok: true })
+			return
+		}
 		if (request.method === "POST" && route === "devices/remove-all") {
 			devicesRemovedAll.count += 1
 			json(response, 200, { ok: true, removed: 2 })
@@ -321,6 +330,8 @@ const startStubRelay = (
 		table: typeof table
 		stores: typeof stores
 		devices: typeof devices
+		/** What the relay's self-check answers from now on. */
+		setCheck: (check: RelaySelfCheck) => void
 		/** The installed base replaced while the relay runs, as an upload of a new index.php does. */
 		replaceBase: (version: string, abilities?: string[]) => void
 		keys: { current: string; next: string }
@@ -344,6 +355,9 @@ const startStubRelay = (
 				table,
 				stores,
 				devices,
+				setCheck: (check) => {
+					overrides.check = check
+				},
 				replaceBase: (version, abilities) => {
 					overrides.version = version
 					overrides.abilities = abilities
@@ -572,6 +586,105 @@ describe("RelayLink", () => {
 		link.stop()
 	})
 
+	describe("which build's chat display code the relay keeps", () => {
+		const BUILT = 1_796_524_236
+		const ours = displayLabel(VERSION, chatDisplayCodeFor(VERSION), BUILT)
+		const connect = async (held: string) => {
+			const stub = await startStubRelay({ protocol: 1, abilities: [], displayVersion: held })
+			relay = stub
+			const link = new RelayLink({
+				url: stub.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				buildTime: BUILT,
+				pollIntervalMs: 50,
+			})
+			const status = await link.start()
+			link.stop()
+			return { status, link, stub }
+		}
+
+		it("labels the code with the build time, within what the installed base accepts", () => {
+			expect(ours).toBe(`${displayLabel(VERSION, chatDisplayCodeFor(VERSION))}+${BUILT.toString(36)}`)
+			expect(ours).toMatch(/^[0-9A-Za-z.+-]{1,40}$/)
+		})
+
+		it("replaces code from an older version", async () => {
+			const { status, stub } = await connect("4.1.27+aaaaaaaa+zzzzzz")
+			expect(stub.displays.map((display) => display.version)).toEqual([ours])
+			expect(status.noticeKind).toBe("")
+		})
+
+		it("replaces code from an earlier build of this version", async () => {
+			const { status, stub } = await connect(`${VERSION}+aaaaaaaa+${(BUILT - 60).toString(36)}`)
+			expect(stub.displays.map((display) => display.version)).toEqual([ours])
+			expect(status.noticeKind).toBe("")
+		})
+
+		it("replaces code whose label has no build time, at the same version", async () => {
+			const { stub } = await connect(`${VERSION}+aaaaaaaa`)
+			expect(stub.displays.map((display) => display.version)).toEqual([ours])
+		})
+
+		it("leaves code from a newer version in place, gives out no label, and says why", async () => {
+			const { status, link, stub } = await connect("4.1.100+aaaaaaaa+1")
+			expect(stub.displays).toHaveLength(0)
+			expect(link.currentDisplayLabel).toBeUndefined()
+			expect(status.noticeKind).toBe("newer-display")
+			expect(status.notice).toBe(
+				`The relay's chat display code is from a newer Cline Cubed (v4.1.100) than this one (v${VERSION}), so it is left in place. Install v4.1.100 on this computer to match.`,
+			)
+		})
+
+		it("leaves code from a later build of this version in place", async () => {
+			const { status, stub } = await connect(`${VERSION}+aaaaaaaa+${(BUILT + 60).toString(36)}`)
+			expect(stub.displays).toHaveLength(0)
+			expect(status.noticeKind).toBe("newer-display")
+			expect(status.notice).toBe(
+				`The relay's chat display code is from a newer build of Cline Cubed v${VERSION} than this one, so it is left in place. Install that build on this computer to match.`,
+			)
+		})
+
+		it("leaves newer code in place with automatic updates off too", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: [], displayVersion: "4.1.100+aaaaaaaa+1" })
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				buildTime: BUILT,
+				autoUpdate: false,
+				pollIntervalMs: 50,
+			})
+			const status = await link.start()
+			link.stop()
+			expect(relay.displays).toHaveLength(0)
+			expect(status.noticeKind).toBe("newer-display")
+		})
+
+		it("sends nothing when the relay holds this build's code", async () => {
+			const { status, link, stub } = await connect(ours)
+			expect(stub.displays).toHaveLength(0)
+			expect(link.currentDisplayLabel).toBe(ours)
+			expect(status.noticeKind).toBe("")
+		})
+	})
+
+	describe("compareDisplayLabels", () => {
+		it("compares the version part by part as numbers, then the build time", () => {
+			expect(compareDisplayLabels("4.1.100+aaaaaaaa", "4.1.36+bbbbbbbb")).toBeGreaterThan(0)
+			expect(compareDisplayLabels("4.1.35+aaaaaaaa+zz", "4.1.36+bbbbbbbb+1")).toBeLessThan(0)
+			expect(compareDisplayLabels("4.1.36+aaaaaaaa+20", "4.1.36+bbbbbbbb+1z")).toBeGreaterThan(0)
+			expect(compareDisplayLabels("4.1.36+aaaaaaaa", "4.1.36+bbbbbbbb+1")).toBeLessThan(0)
+			expect(compareDisplayLabels("4.1.36+aaaaaaaa", "4.1.36+bbbbbbbb")).toBe(0)
+		})
+
+		it("cannot read a label without a hash or with a version that is not numbers", () => {
+			expect(compareDisplayLabels("4.1.36", "4.1.36+bbbbbbbb")).toBeNull()
+			expect(compareDisplayLabels("", "4.1.36+bbbbbbbb")).toBeNull()
+			expect(compareDisplayLabels("4.1.x+aaaaaaaa", "4.1.36+bbbbbbbb")).toBeNull()
+		})
+	})
+
 	it("tells a relay on the installed base that lists no abilities that a newer one is available", async () => {
 		relay = await startStubRelay({ version: "4.1.32", protocol: 1 })
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
@@ -702,6 +815,121 @@ describe("RelayLink", () => {
 		link.stop()
 	})
 
+	it("records a pair code asked for by hand, so the device typed in with it is taken as known", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["devices", "stores", "assets"] })
+		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+		await link.start()
+		const before = Date.now()
+		await link.createPairingCode()
+		const open = relay.stores.get("pairing-open")?.get("")?.value as {
+			until: number
+			before: string[][]
+			admitted: string[]
+			taken: number[]
+		}
+		// One code, with the devices already paired when it was asked for (none on this relay).
+		expect(open.before).toEqual([[]])
+		expect(open.admitted).toEqual([])
+		expect(open.taken).toEqual([])
+		expect(open.until).toBeGreaterThanOrEqual(before + 600_000)
+		link.stop()
+	})
+
+	it("records no pair code on a relay that cannot hold device keys", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["devices"] })
+		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+		await link.start()
+		await link.createPairingCode()
+		expect(relay.stores.has("pairing-open")).toBe(false)
+		link.stop()
+	})
+
+	it("removes a device's key record with the device, so it cannot pair itself again", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["devices", "stores", "assets"] })
+		relay.stores.set(
+			"keys",
+			new Map([
+				["device-1", { value: { key: "not a key" }, at: 1 }],
+				["device-2", { value: { key: "not a key" }, at: 1 }],
+			]),
+		)
+		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+		await link.start()
+		await link.removeDevice("device-1")
+		expect([...(relay.stores.get("keys")?.keys() ?? [])]).toEqual(["device-2"])
+		link.stop()
+	})
+
+	describe("what the link logs about pairing and recovery", () => {
+		const lines = async () => {
+			const { Logger } = await import("@/shared/services/Logger")
+			const info = vi.spyOn(Logger, "record").mockImplementation(() => {})
+			return { info, text: () => info.mock.calls.map(([line]) => String(line)) }
+		}
+
+		it("logs each pair code made, with how long it lasts, and never the code", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["devices"] })
+			const log = await lines()
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.start()
+			const made = await link.createPairingCode()
+			expect(made.code).toBe("ABCD-1234")
+			expect(log.text().some((line) => line.endsWith("a pair code was made, good for 600 seconds"))).toBe(true)
+			expect(log.text().some((line) => line.includes("ABCD-1234"))).toBe(false)
+			link.stop()
+			log.info.mockRestore()
+		})
+
+		it("logs each device removed, and all devices removed with how many", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["devices"] })
+			const log = await lines()
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.start()
+			await link.removeDevice("device-7")
+			expect(log.text().some((line) => line.endsWith("device device-7 was removed"))).toBe(true)
+			await link.removeAllDevices()
+			expect(log.text().some((line) => line.endsWith("all devices were removed (2)"))).toBe(true)
+			link.stop()
+			log.info.mockRestore()
+		})
+
+		it("logs the relay answering again after failures, with how many tries failed and how long it was down", async () => {
+			const failing = { failPoll: true }
+			relay = await startStubRelay(failing)
+			const log = await lines()
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 10,
+				backoffCeilingMs: 40,
+			})
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => link.currentStatus().consecutiveFailures >= 3, 3000)
+			expect(log.text().some((line) => line.includes("answering again"))).toBe(false)
+			failing.failPoll = false
+			await waitFor(() => link.currentStatus().state === "connected", 3000)
+			const answered = log.text().filter((line) => line.includes("answering again"))
+			expect(answered).toHaveLength(1)
+			expect(answered[0]).toMatch(/: answering again after \d+ failed tries, down for \d+ seconds$/)
+			link.stop()
+			log.info.mockRestore()
+		})
+
+		it("logs nothing about answering again when the relay never failed", async () => {
+			relay = await startStubRelay({})
+			const log = await lines()
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 10 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => (relay?.polled.length ?? 0) >= 3, 3000)
+			expect(log.text().some((line) => line.includes("answering again"))).toBe(false)
+			link.stop()
+			log.info.mockRestore()
+		})
+	})
+
 	it("reads the server's details from a relay that can report them", async () => {
 		relay = await startStubRelay({ protocol: 1, abilities: ["server"] })
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
@@ -768,6 +996,207 @@ describe("RelayLink", () => {
 		await waitFor(() => record() === undefined)
 		expect(relay.stores.get("chats")?.has("chat-0001")).toBe(false)
 		link.stop()
+	})
+
+	it("puts the computer's name and icon kind in each shared chat's record", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+		const link = new RelayLink({
+			url: relay.url,
+			key: KEY,
+			extensionVersion: VERSION,
+			pollIntervalMs: 50,
+			computer: { name: "MBP-16-2021-M1-Max-02", kind: "laptop" },
+		})
+		await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+		await link.start()
+		const record = () => relay?.stores.get("chats")?.get("chat-0001")?.value
+		await waitFor(() => record() !== undefined)
+		expect(record()).toEqual({
+			name: "My chat",
+			working: false,
+			computer: { name: "MBP-16-2021-M1-Max-02", kind: "laptop" },
+		})
+		link.stop()
+	})
+
+	it("rewrites a chat's record when the link is opened again with another name or icon", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+		const record = () => relay?.stores.get("chats")?.get("chat-0001")?.value as { computer?: unknown } | undefined
+		const open = async (computer: { name: string; kind: "laptop" | "desktop" }) => {
+			const link = new RelayLink({ url: relay!.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50, computer })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			return link
+		}
+		const first = await open({ name: "Laptop", kind: "laptop" })
+		await waitFor(() => record() !== undefined)
+		first.stop()
+		const second = await open({ name: "Studio", kind: "desktop" })
+		await waitFor(() => JSON.stringify(record()?.computer) === JSON.stringify({ name: "Studio", kind: "desktop" }))
+		expect(record()?.computer).toEqual({ name: "Studio", kind: "desktop" })
+		second.stop()
+	})
+
+	describe("a new chat asked for from the page", () => {
+		const WINDOW = "window-aaaa"
+		const REQUEST = "new_0123456789abcdef01234567"
+		const windowsStore = () => relay?.stores.get("windows")
+		const requestsStore = () => {
+			const stores = relay!.stores
+			if (!stores.has("requests")) {
+				stores.set("requests", new Map())
+			}
+			return stores.get("requests")!
+		}
+
+		it("lists its window in the windows store with its computer and folder, and takes the record away on stopping", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+				folder: "/Users/me/projects/site",
+				computer: { name: "Studio Laptop", kind: "laptop" },
+			})
+			await link.start()
+			await waitFor(() => windowsStore()?.get(WINDOW) !== undefined)
+			expect(windowsStore()?.get(WINDOW)?.value).toEqual({
+				folder: "/Users/me/projects/site",
+				computer: { name: "Studio Laptop", kind: "laptop" },
+			})
+			link.stop()
+			await waitFor(() => windowsStore()?.get(WINDOW) === undefined)
+			expect(windowsStore()?.has(WINDOW)).toBe(false)
+		})
+
+		it("lists no window without a window id, nor on a relay without a table", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.start()
+			expect(windowsStore()?.size ?? 0).toBe(0)
+			link.stop()
+			await relay.close()
+			relay = await startStubRelay({ protocol: 1 })
+			const old = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+			})
+			await old.start()
+			expect(windowsStore()?.size ?? 0).toBe(0)
+			old.stop()
+		})
+
+		it("takes a request naming its window, removing it from the relay before handing it on, and leaves one naming another", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			requestsStore().set(REQUEST, { value: { window: WINDOW }, at: Math.floor(Date.now() / 1000) })
+			requestsStore().set("new_ffffffffffffffffffffffff", {
+				value: { window: "window-other" },
+				at: Math.floor(Date.now() / 1000),
+			})
+			const taken: Array<{ id: string; stillOnRelay: boolean }> = []
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+				onNewChatRequest: (id) => taken.push({ id, stillOnRelay: requestsStore().has(id) }),
+			})
+			await link.start()
+			await waitFor(() => taken.length > 0)
+			expect(taken).toEqual([{ id: REQUEST, stillOnRelay: false }])
+			expect(requestsStore().has("new_ffffffffffffffffffffffff")).toBe(true)
+			link.stop()
+		})
+
+		it("drops a request whose id is not of the form the page makes, without handing it on", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			requestsStore().set("not-a-new-chat", { value: { window: WINDOW }, at: Math.floor(Date.now() / 1000) })
+			const taken: string[] = []
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+				onNewChatRequest: (id) => taken.push(id),
+			})
+			await link.start()
+			await waitFor(() => !requestsStore().has("not-a-new-chat"))
+			expect(requestsStore().has("not-a-new-chat")).toBe(false)
+			expect(taken).toEqual([])
+			link.stop()
+		})
+
+		it("marks a new chat's record as waiting for its first message, and drops the mark when told", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const record = () =>
+				relay?.stores.get("chats")?.get(REQUEST)?.value as { pending?: boolean; window?: string } | undefined
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+			})
+			await link.start()
+			await link.setChatPending(REQUEST, true)
+			await link.claimChat(REQUEST)
+			await link.setSharedChats([{ id: REQUEST, name: "New chat" }])
+			await waitFor(() => record() !== undefined)
+			expect(record()).toEqual({ name: "New chat", working: false, window: WINDOW, pending: true })
+			await link.setChatPending(REQUEST, false)
+			await waitFor(() => record()?.pending === undefined)
+			expect(record()).toEqual({ name: "New chat", working: false, window: WINDOW })
+			link.stop()
+		})
+
+		it("with new chats not allowed here, lists no window and takes no request naming it", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			requestsStore().set(REQUEST, { value: { window: WINDOW }, at: Math.floor(Date.now() / 1000) })
+			const taken: string[] = []
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+				newChatsAllowed: false,
+				onNewChatRequest: (id) => taken.push(id),
+			})
+			await link.start()
+			await new Promise((resolve) => setTimeout(resolve, 400))
+			expect(windowsStore()?.has(WINDOW) ?? false).toBe(false)
+			expect(taken).toEqual([])
+			expect(requestsStore().has(REQUEST)).toBe(true)
+			link.stop()
+		})
+
+		it("removes its window's record when new chats stop being allowed, and lists it again when they are", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: WINDOW,
+				folder: "/Users/me/projects/site",
+			})
+			await link.start()
+			await waitFor(() => windowsStore()?.get(WINDOW) !== undefined)
+			link.setNewChatsAllowed(false)
+			await waitFor(() => windowsStore()?.get(WINDOW) === undefined)
+			expect(windowsStore()?.has(WINDOW)).toBe(false)
+			link.setNewChatsAllowed(true)
+			await waitFor(() => windowsStore()?.get(WINDOW) !== undefined)
+			expect(windowsStore()?.get(WINDOW)?.value).toEqual({ folder: "/Users/me/projects/site" })
+			link.stop()
+		})
 	})
 
 	describe("which window owns a shared chat", () => {
@@ -908,10 +1337,19 @@ describe("RelayLink", () => {
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
 		await link.start()
 		expect(relay.table.sent).toHaveLength(1)
-		expect(relay.table.held.settings).toEqual({ pairAttempts: 20 })
+		expect(relay.table.held.settings).toEqual({ pairAttempts: 5, pairLockSeconds: 3600 })
 		expect(relay.table.held.stores).toEqual({
 			chats: { shape: "records", read: "right:read", write: "key", seconds: 86400, max: 1000 },
 			presence: { shape: "records", read: "key", write: "owner", seconds: 600, max: 1000 },
+			windows: { shape: "records", read: "right:read", write: "key", seconds: 180, max: 1000 },
+			requests: { shape: "records", read: "key", write: "right:send", seconds: 120, max: 50 },
+			keys: { shape: "records", read: "key", write: "owner", seconds: 31536000, max: 1000 },
+			proofs: { shape: "records", read: "owner", write: "key", seconds: 600, max: 1000 },
+			"page-log": { shape: "records", read: "key", write: "owner", seconds: 2592000, max: 1000 },
+			"pairing-open": { shape: "value", read: "key", write: "key", seconds: 3600, max: 1000 },
+			"page-log-seen": { shape: "value", read: "key", write: "key", seconds: 31536000, max: 100000 },
+			trusted: { shape: "records", read: "key", write: "key", seconds: 31536000, max: 1000 },
+			"trusted-started": { shape: "value", read: "key", write: "key", seconds: 31536000, max: 1000 },
 		})
 		link.stop()
 		// A relay already holding these stores is not sent the table again.
@@ -1043,6 +1481,52 @@ describe("RelayLink", () => {
 		link.stop()
 	})
 
+	it("keeps trying after its fifth failure in a row, and connects again when the relay answers", async () => {
+		const failing = { failPoll: true }
+		relay = await startStubRelay(failing)
+		const link = new RelayLink({
+			url: relay.url,
+			key: KEY,
+			extensionVersion: VERSION,
+			pollIntervalMs: 10,
+			backoffCeilingMs: 40,
+		})
+		await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+		await link.start()
+		await waitFor(() => link.currentStatus().consecutiveFailures >= 5, 3000)
+		failing.failPoll = false
+		await waitFor(() => link.currentStatus().state === "connected", 3000)
+		expect(link.currentStatus().consecutiveFailures).toBe(0)
+		expect(link.currentStatus().error).toBe("")
+		link.stop()
+	})
+
+	it("past its fifth failure waits no longer than the ceiling between tries, and asks the relay's self-check only once", async () => {
+		relay = await startStubRelay({
+			failPoll: true,
+			protocol: 1,
+			abilities: ["check"],
+			check: { writes: true, locks: true, files: [], failures: [] },
+		})
+		const link = new RelayLink({
+			url: relay.url,
+			key: KEY,
+			extensionVersion: VERSION,
+			pollIntervalMs: 10,
+			backoffCeilingMs: 40,
+		})
+		await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+		await link.start()
+		await waitFor(() => link.currentStatus().consecutiveFailures >= 8, 3000)
+		const status = link.currentStatus()
+		expect(status.state).toBe("failed")
+		expect(status.nextPollInMs).toBeLessThanOrEqual(40 + 250)
+		expect(status.error).toContain("relay_poll_500")
+		expect(status.error).not.toContain("gave up")
+		expect(relay.checkReads.count).toBe(1)
+		link.stop()
+	})
+
 	it("asks a failing relay to check itself once for the failure, and shows what it found", async () => {
 		relay = await startStubRelay({
 			failPoll: true,
@@ -1058,6 +1542,194 @@ describe("RelayLink", () => {
 		expect(link.currentStatus().checkFinding).toBe("The relay's own check: it cannot write to its data folder.")
 		expect(relay.checkReads.count).toBe(1)
 		link.stop()
+	})
+
+	describe("watching the relay's check while the link is up", () => {
+		const watchLog = async () => {
+			const { Logger } = await import("@/shared/services/Logger")
+			const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {})
+			const info = vi.spyOn(Logger, "record").mockImplementation(() => {})
+			return {
+				warn,
+				info,
+				text: () => [...warn.mock.calls, ...info.mock.calls].map(([line]) => String(line)),
+				restore: () => {
+					warn.mockRestore()
+					info.mockRestore()
+				},
+			}
+		}
+		const quiet = (extra: Partial<RelaySelfCheck> = {}): RelaySelfCheck => ({
+			writes: true,
+			locks: true,
+			files: [],
+			failures: [],
+			...extra,
+		})
+		const watched = (url: string, extra: Partial<ConstructorParameters<typeof RelayLink>[0]> = {}) =>
+			new RelayLink({ url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 30, watchMs: 60, ...extra })
+
+		it("asks for the check once a minute while the link is up, and not faster", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["check"], check: quiet() })
+			const stub = relay
+			const link = new RelayLink({ url: stub.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 20 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => stub.checkReads.count >= 1)
+			await new Promise((resolve) => setTimeout(resolve, 300))
+			expect(stub.checkReads.count).toBe(1)
+			link.stop()
+			const fast = watched(stub.url)
+			await fast.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await fast.start()
+			const before = stub.checkReads.count
+			await waitFor(() => stub.checkReads.count >= before + 3)
+			expect(stub.checkReads.count).toBeGreaterThanOrEqual(before + 3)
+			fast.stop()
+		})
+
+		it("logs nothing for the first reading, and a warning with the time when pair-attempts.json moves, kept as a popover note until cleared", async () => {
+			relay = await startStubRelay({
+				protocol: 1,
+				abilities: ["check"],
+				check: quiet({ files: [{ name: "pair-attempts.json", size: 10, changedAt: 1_800_000_000 }] }),
+			})
+			const stub = relay
+			const log = await watchLog()
+			const link = watched(stub.url)
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => stub.checkReads.count >= 3)
+			expect(log.text().some((line) => line.includes("wrong pair code"))).toBe(false)
+			expect(link.currentStatus().notes).toBe("")
+			stub.setCheck(quiet({ files: [{ name: "pair-attempts.json", size: 20, changedAt: 1_800_000_100 }] }))
+			await waitFor(() => link.currentStatus().notes !== "")
+			const when = new Date(1_800_000_100 * 1000).toLocaleString("en-US", {
+				month: "short",
+				day: "numeric",
+				hour: "numeric",
+				minute: "2-digit",
+			})
+			expect(link.currentStatus().notes).toBe(`A wrong pair code was sent to the relay at ${when}.`)
+			const warned = log.warn.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("wrong pair code"))
+			expect(warned).toHaveLength(1)
+			expect(warned[0]).toContain(when)
+			// The same change time is not reported again, and the note outlasts later polls.
+			await new Promise((resolve) => setTimeout(resolve, 300))
+			expect(log.warn.mock.calls.filter(([line]) => String(line).includes("wrong pair code"))).toHaveLength(1)
+			expect(link.currentStatus().notes).toBe(`A wrong pair code was sent to the relay at ${when}.`)
+			// The note is not put on the self-check's line.
+			expect(link.currentStatus().checkFinding).toBe("")
+			// Cleared, it stays cleared through later polls, and the clearing is in the log.
+			link.clearNotes()
+			expect(link.currentStatus().notes).toBe("")
+			await new Promise((resolve) => setTimeout(resolve, 300))
+			expect(link.currentStatus().notes).toBe("")
+			expect(log.info.mock.calls.some(([line]) => String(line).includes("the popover's notes were cleared"))).toBe(true)
+			// A new wrong code is noted again.
+			stub.setCheck(quiet({ files: [{ name: "pair-attempts.json", size: 30, changedAt: 1_800_000_200 }] }))
+			await waitFor(() => link.currentStatus().notes !== "")
+			link.stop()
+			log.restore()
+		})
+
+		it("logs each failure it has not seen before, once", async () => {
+			relay = await startStubRelay({
+				protocol: 1,
+				abilities: ["check"],
+				check: quiet({ failures: [{ at: 1_800_000_000, route: "poll", error: "old failure" }] }),
+			})
+			const stub = relay
+			const log = await watchLog()
+			const link = watched(stub.url)
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => stub.checkReads.count >= 3)
+			expect(log.text().some((line) => line.includes("old failure"))).toBe(false)
+			stub.setCheck(
+				quiet({
+					failures: [
+						{ at: 1_800_000_000, route: "poll", error: "old failure" },
+						{ at: 1_800_000_050, route: "session/outbound", error: "disk full" },
+					],
+				}),
+			)
+			await waitFor(() => log.text().some((line) => line.includes("disk full")))
+			const reads = stub.checkReads.count
+			await waitFor(() => stub.checkReads.count >= reads + 3)
+			expect(log.text().filter((line) => line.includes("disk full"))).toHaveLength(1)
+			expect(log.text().filter((line) => line.includes("old failure"))).toHaveLength(0)
+			expect(log.text().find((line) => line.includes("disk full"))).toContain("(session/outbound)")
+			link.stop()
+			log.restore()
+		})
+
+		it("names each device that appeared or went when devices.json moves, and none at the baseline", async () => {
+			relay = await startStubRelay({
+				protocol: 1,
+				abilities: ["check", "devices"],
+				check: quiet({ files: [{ name: "devices.json", size: 10, changedAt: 100 }] }),
+			})
+			const stub = relay
+			stub.devices.push({ id: "a1b2c3d4e5f60708", name: "iPhone", createdAt: 1, lastUsedAt: 1 })
+			const log = await watchLog()
+			const link = watched(stub.url)
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => stub.checkReads.count >= 3)
+			expect(log.text().some((line) => line.includes("iPhone"))).toBe(false)
+			stub.devices.push({ id: "b1b2c3d4e5f60708", name: "iPad", createdAt: 1, lastUsedAt: 1 })
+			stub.setCheck(quiet({ files: [{ name: "devices.json", size: 20, changedAt: 200 }] }))
+			await waitFor(() => log.text().some((line) => line.includes('"iPad" appeared')))
+			stub.devices.splice(0, 1)
+			stub.setCheck(quiet({ files: [{ name: "devices.json", size: 15, changedAt: 300 }] }))
+			await waitFor(() => log.text().some((line) => line.includes('"iPhone" went')))
+			expect(log.text().filter((line) => line.includes("iPad"))).toHaveLength(1)
+			expect(log.text().filter((line) => line.includes("iPhone"))).toHaveLength(1)
+			link.stop()
+			log.restore()
+		})
+
+		it("does not report a device change this extension made itself", async () => {
+			relay = await startStubRelay({
+				protocol: 1,
+				abilities: ["check", "devices"],
+				check: quiet({ files: [{ name: "devices.json", size: 10, changedAt: 100 }] }),
+			})
+			const stub = relay
+			stub.devices.push({ id: "a1b2c3d4e5f60708", name: "iPhone", createdAt: 1, lastUsedAt: 1 })
+			const log = await watchLog()
+			const link = watched(stub.url)
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			await waitFor(() => stub.checkReads.count >= 3)
+			stub.devices.splice(0, 1)
+			stub.setCheck(quiet({ files: [{ name: "devices.json", size: 5, changedAt: 200 }] }))
+			await link.removeDevice("a1b2c3d4e5f60708")
+			const reads = stub.checkReads.count
+			await waitFor(() => stub.checkReads.count >= reads + 3)
+			expect(log.text().some((line) => line.includes("iPhone"))).toBe(false)
+			link.stop()
+			log.restore()
+		})
+
+		it("sends the table's pair settings alongside the settings already there, and only when they differ", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const stub = relay
+			stub.table.held = { settings: { other: "kept", pairAttempts: 20 }, stores: {} }
+			const link = new RelayLink({ url: stub.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			expect(stub.table.held.settings).toEqual({ other: "kept", pairAttempts: 5, pairLockSeconds: 3600 })
+			link.stop()
+			const stores = stub.table.held.stores
+			stub.table.held = { settings: { pairAttempts: 5, pairLockSeconds: 3600 }, stores }
+			const sentBefore = stub.table.sent.length
+			const again = new RelayLink({ url: stub.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await again.start()
+			expect(stub.table.sent).toHaveLength(sentBefore)
+			again.stop()
+		})
 	})
 
 	it("never asks a relay that cannot check itself", async () => {
@@ -1082,7 +1754,8 @@ describe("RelayLink", () => {
 		expect(link.currentStatus().error).toBe(RELAY_CANNOT_SAVE)
 		expect(link.currentStatus().checkFinding).toBe("The relay's own check found no problem.")
 		await new Promise((resolve) => setTimeout(resolve, 200))
-		expect(relay.checkReads.count).toBe(1)
+		// The self-check for the problem, and the first reading of the once-a-minute watch.
+		expect(relay.checkReads.count).toBe(2)
 		relay.cannotSave.delete("chat-0001")
 		await waitFor(() => link.currentStatus().error === "" && link.currentStatus().checkFinding === "")
 		expect(link.currentStatus().checkFinding).toBe("")
@@ -1107,7 +1780,8 @@ describe("RelayLink", () => {
 		)
 		await new Promise((resolve) => setTimeout(resolve, 250))
 		expect(link.currentStatus().checkFinding).not.toBe("")
-		expect(relay.checkReads.count).toBe(1)
+		// The self-check for the problem, and the first reading of the once-a-minute watch.
+		expect(relay.checkReads.count).toBe(2)
 		link.stop()
 	})
 

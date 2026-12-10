@@ -25,6 +25,8 @@ describe("describeRelaySettings", () => {
 			key: "x".repeat(64),
 			pollIntervalMs: 1500,
 			autoUpdate: true,
+			computerName: "",
+			computerIcon: "auto",
 		})
 		expect(described.url).toBe("https://example.com/relay")
 		expect(described.hasKey).toBe(true)
@@ -34,8 +36,33 @@ describe("describeRelaySettings", () => {
 		expect(Object.keys(described).some((field) => field.toLowerCase() === "key")).toBe(false)
 	})
 
+	it("carries the name and icon set for Remote Control, and the computer's own beside them", () => {
+		const described = describeRelaySettings(
+			{
+				url: "",
+				key: "",
+				pollIntervalMs: 1500,
+				autoUpdate: true,
+				computerName: "",
+				computerIcon: "auto",
+			},
+			{ name: "MBP-16-2021-M1-Max-02", kind: "laptop" },
+		)
+		expect(described.computerName).toBe("")
+		expect(described.computerIcon).toBe("auto")
+		expect(described.computerNameDetected).toBe("MBP-16-2021-M1-Max-02")
+		expect(described.computerKindDetected).toBe("laptop")
+	})
+
 	it("says plainly when no relay has been configured yet", () => {
-		const described = describeRelaySettings({ url: "", key: "", pollIntervalMs: 1500, autoUpdate: true })
+		const described = describeRelaySettings({
+			url: "",
+			key: "",
+			pollIntervalMs: 1500,
+			autoUpdate: true,
+			computerName: "",
+			computerIcon: "auto",
+		})
 		expect(described.hasKey).toBe(false)
 		expect(described.keyMasked).toBe("")
 		expect(described.url).toBe("")

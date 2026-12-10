@@ -23,7 +23,7 @@ import path from "node:path"
 import { RIPGREP_PATH_ENV, resolveCompactionTriggerTokens } from "@cline/core"
 import { ResolveModelInfoRequest } from "@shared/proto/cline/models"
 import { AutoApprovalSettingsRequest } from "@shared/proto/cline/state"
-import { AskResponseRequest } from "@shared/proto/cline/task"
+import { AskResponseRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import type { ExtensionContext } from "vscode"
 import { HostProvider } from "@/hosts/host-provider"
 import { vscodeHostBridgeClient } from "@/hosts/vscode/hostbridge/client/host-grpc-client"
@@ -47,6 +47,7 @@ import { windowIdFrom } from "./core/controller/remoteControl/windowId"
 import { hasWhatsNewNotes } from "./core/controller/state/getStateToPostToWebview"
 import { updateAutoApprovalSettings } from "./core/controller/state/updateAutoApprovalSettings"
 import { askResponse } from "./core/controller/task/askResponse"
+import { newTask } from "./core/controller/task/newTask"
 import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
 import { sendShowWebviewEvent } from "./core/controller/ui/subscribeToShowWebview"
 import { HookDiscoveryCache } from "./core/hooks/HookDiscoveryCache"
@@ -64,9 +65,12 @@ import {
 import { workspaceResolver } from "./core/workspace"
 import {
 	adoptRevivedChatPanel,
+	bindChatPanelToStartedSession,
 	CHAT_PANEL_VIEW_TYPE,
+	chatPanelState,
 	enqueueReviveHydration,
 	isChatPanelTab,
+	openChatPanelForPairedDevice,
 	openOrCreateChat,
 	registerChatTabCloseReconciler,
 	revealChatSurface,
@@ -140,6 +144,12 @@ export async function activate(context: vscode.ExtensionContext) {
 			set: (id) => void context.workspaceState.update(WINDOW_ID_KEY, id),
 		}),
 	)
+	// Cline Cubed: "Let your phone start new chats here", kept per workspace folder beside the window's ID.
+	const NEW_CHATS_ALLOWED_KEY = "clineCubedRelayNewChatsAllowed"
+	remoteControlManager.setNewChatsAllowedStore({
+		get: () => context.workspaceState.get<boolean>(NEW_CHATS_ALLOWED_KEY),
+		set: (allowed) => void context.workspaceState.update(NEW_CHATS_ALLOWED_KEY, allowed),
+	})
 
 	// 4. Register services and perform common initialization
 	// IMPORTANT: Must be done after host provider is setup and migrations are complete
@@ -152,8 +162,11 @@ export async function activate(context: vscode.ExtensionContext) {
 	// Cline Cubed: a shared chat is read and driven from a paired device through the same paths the chat
 	// panel uses: a message goes in as its Send button sends it, a decision as its Approve and Deny
 	// buttons send it, a rename as VS Code's own rename.
+	// Cline Cubed: the empty chat tabs opened for new chats asked for from a paired device, by request id.
+	const newChatPanels = new Map<string, vscode.WebviewPanel>()
 	remoteControlManager.setChatAccess({
 		view: (chatId) => webview.controller.getRemoteChatView(chatId),
+		name: (chatId) => webview.controller.getRemoteChatName(chatId),
 		// Images arrive as data URLs, as a pasted image does, so Image Mode, the image bridge and Settings'
 		// image limits apply to them unchanged.
 		send: async (chatId, text, images, fromDevice) => {
@@ -215,6 +228,38 @@ export async function activate(context: vscode.ExtensionContext) {
 		// The same switch VS Code's chat box reads; on unless it was turned off.
 		consentSuggestionEnabled: async () =>
 			webview.controller.stateManager.getGlobalSettingsKey("consentSuggestionEnabled") !== false,
+		// A new chat asked for from a paired device: an empty chat tab opened in front, as any new chat, kept
+		// here under the request's id until its first message starts the chat in it.
+		folder: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? "",
+		openNewChat: async (chatId) => {
+			newChatPanels.set(chatId, openChatPanelForPairedDevice(context, webview))
+		},
+		// The first message starts the chat in that tab, as the tab's own Send button starts one; a chat
+		// already started in the tab from VS Code takes the message as its next one.
+		startNewChat: async (chatId, text, images) => {
+			const panel = newChatPanels.get(chatId)
+			const found = panel ? chatPanelState(panel) : { open: false }
+			if (!panel || !found.open) {
+				newChatPanels.delete(chatId)
+				return { refusal: "its tab in VS Code was closed. Start another new chat." }
+			}
+			if (found.sessionId) {
+				await askResponse(
+					webview.controller,
+					AskResponseRequest.create({ sessionId: found.sessionId, responseType: "messageResponse", text, images }),
+				)
+				return { sessionId: found.sessionId }
+			}
+			const started = await newTask(webview.controller, NewTaskRequest.create({ text, images }))
+			if (!started.value) {
+				return { refusal: "VS Code could not start the chat. Check the chat's tab in VS Code." }
+			}
+			bindChatPanelToStartedSession(webview, panel, started.value)
+			return { sessionId: started.value }
+		},
+		forgetNewChat: (chatId) => {
+			newChatPanels.delete(chatId)
+		},
 	})
 
 	// Cline Cubed: with VS Code's automatic extension updates off, offer the newer version by

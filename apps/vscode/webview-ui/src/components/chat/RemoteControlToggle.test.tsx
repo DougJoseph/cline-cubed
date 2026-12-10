@@ -23,10 +23,23 @@ const extensionState = {
 		keyTail: "wxyz",
 		keyMasked: "••••wxyz",
 		autoUpdate: true,
+		computerName: "",
+		computerIcon: "auto",
+		computerNameDetected: "MBP-16-2021-M1-Max-02",
+		computerKindDetected: "laptop",
 		error: "",
 	},
 	currentTaskItem: { id: "chat-0001" },
 }
+
+/** Every value "Let your phone start new chats here" sent, in order. */
+let newChatsAllowedRequests: boolean[] = []
+
+/** How many times the notes' Clear button asked the extension to clear them. */
+let clearNotesRequests = 0
+
+/** Every request "Save relay" and the icon choice sent, in order. */
+let relaySettingsRequests: Array<Record<string, unknown>> = []
 
 vi.mock("@/context/ExtensionStateContext", () => ({
 	useExtensionState: () => extensionState,
@@ -64,6 +77,10 @@ vi.mock("@/services/grpc-client", () => ({
 			error: "",
 		}),
 		setChatShared: async () => ({}),
+		setNewChatsAllowed: async (request: { value: boolean }) => {
+			newChatsAllowedRequests.push(request.value)
+			return {}
+		},
 		removePairedDevice: async () => ({}),
 		removeAllPairedDevices: async () => {
 			if (unpairAllError) {
@@ -73,9 +90,16 @@ vi.mock("@/services/grpc-client", () => ({
 			return { devices: [], error: "" }
 		},
 		toggleRemoteControl: async () => ({}),
-		setRelaySettings: async () => ({ error: "" }),
+		setRelaySettings: async (request: Record<string, unknown>) => {
+			relaySettingsRequests.push(request)
+			return { error: "" }
+		},
 		revealRelayInstaller: async () => ({}),
 		copyRelayKey: async () => ({ ...copyKeyResult }),
+		clearRelayNotes: async () => {
+			clearNotesRequests++
+			return {}
+		},
 	},
 	FileServiceClient: {},
 }))
@@ -360,6 +384,64 @@ describe("Remote Control popover — /remote-control with no relay set up", () =
 })
 
 /**
+ * The name and icon this computer is shown under on the Remote Control page. The name box stays empty
+ * until a name is typed, showing the computer's own name greyed, so the detected name is never stored;
+ * the icon is a choice, saved the moment it changes.
+ */
+describe("Remote Control popover — the computer's name and icon", () => {
+	beforeEach(() => {
+		relaySettingsRequests = []
+		extensionState.relaySettings.computerName = ""
+		extensionState.relaySettings.computerIcon = "auto"
+		extensionState.remoteControl.relayState = "connected"
+	})
+
+	const relaySettings = () => {
+		if (!byTestId("relay-computer-name-input")) {
+			fireEvent.click(screen.getByTestId("remote-control-relay-settings-toggle"))
+		}
+	}
+
+	it("shows the computer's own name greyed in an empty name box", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		// The toolkit's elements are not upgraded here, so React sets these as properties.
+		const box = screen.getByTestId("relay-computer-name-input") as HTMLInputElement
+		expect(box.placeholder).toBe("MBP-16-2021-M1-Max-02")
+		expect(box.value ?? "").toBe("")
+	})
+
+	it("saves a typed name with Save relay, and an empty box as empty", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		fireEvent.click(screen.getByTestId("relay-save"))
+		await waitFor(() => expect(relaySettingsRequests.length).toBe(1))
+		expect(relaySettingsRequests[0].computerName).toBe("")
+
+		const box = screen.getByTestId("relay-computer-name-input") as HTMLInputElement
+		box.value = "  Studio Mac "
+		fireEvent.input(box)
+		fireEvent.click(screen.getByTestId("relay-save"))
+		await waitFor(() => expect(relaySettingsRequests.length).toBe(2))
+		expect(relaySettingsRequests[1].computerName).toBe("Studio Mac")
+	})
+
+	it("names what Automatic detected, and saves a chosen icon at once", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		relaySettings()
+		const icon = screen.getByTestId("relay-computer-icon") as HTMLSelectElement
+		expect(within(icon).getByText("Automatic (Laptop)")).not.toBeNull()
+		icon.value = "server"
+		fireEvent.change(icon)
+		await waitFor(() => expect(relaySettingsRequests.length).toBe(1))
+		expect(relaySettingsRequests[0]).toEqual({ computerIcon: "server" })
+	})
+})
+
+/**
  * The relay key is a bearer credential shared by every window and computer using the relay, so it can
  * be handed to another one, and replacing it cuts the others off until they are given the new one. The
  * popover says both, and never shows the key itself.
@@ -420,5 +502,87 @@ describe("Remote Control popover — the relay key", () => {
 		relaySettings()
 		fireEvent.click(screen.getByTestId("relay-copy-key"))
 		await waitFor(() => expect(byTestId("relay-note")?.textContent).toContain("relay_key_missing"))
+	})
+})
+
+/**
+ * "Let your phone start new chats here" is kept per window. With it off the window does not offer itself on
+ * the relay's list for a new chat. It shows with or without a chat open, and is greyed while Remote Control is off.
+ */
+describe("Remote Control popover — letting the phone start new chats here", () => {
+	beforeEach(() => {
+		newChatsAllowedRequests = []
+		extensionState.remoteControl.enabled = true
+		;(extensionState.remoteControl as Record<string, unknown>).newChatsAllowed = true
+	})
+	afterEach(() => {
+		extensionState.remoteControl.enabled = true
+		extensionState.currentTaskItem = { id: "chat-0001" }
+	})
+
+	const box = () => screen.getByTestId("remote-control-new-chats-allowed") as HTMLInputElement
+
+	it("shows the window's choice, and sends a change at once", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(box().textContent).toBe("Let your phone start new chats here")
+		// The toolkit's elements are not upgraded here, so React sets these as properties.
+		expect(box().checked).toBe(true)
+		box().checked = false
+		fireEvent.change(box())
+		// Un-upgraded here, the element's change reaches both the toolkit's wrapper and React; the value is what counts.
+		await waitFor(() => expect(newChatsAllowedRequests.length).toBeGreaterThan(0))
+		expect(new Set(newChatsAllowedRequests)).toEqual(new Set([false]))
+	})
+
+	it("shows the choice unticked when the window does not allow it, and with no chat open", async () => {
+		;(extensionState.remoteControl as Record<string, unknown>).newChatsAllowed = false
+		extensionState.currentTaskItem = undefined as unknown as { id: string }
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(box().checked).toBe(false)
+	})
+
+	it("is greyed while Remote Control is off", async () => {
+		extensionState.remoteControl.enabled = false
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(box().disabled).toBe(true)
+	})
+})
+
+/**
+ * A wrong pair code sent to the relay, and a device removed because nobody paired it by hand, are noted in
+ * the popover until the person clears them with the button beside the note. The relay's self-check line
+ * has no such button; it goes when its problem clears.
+ */
+describe("Remote Control popover — the relay's notes", () => {
+	beforeEach(() => {
+		clearNotesRequests = 0
+	})
+	afterEach(() => {
+		const state = extensionState.remoteControl as Record<string, unknown>
+		state.relayNotes = ""
+		state.relayCheck = ""
+	})
+
+	it("shows the notes with a Clear button that asks the extension to clear them", async () => {
+		;(extensionState.remoteControl as Record<string, unknown>).relayNotes =
+			"A wrong pair code was sent to the relay at Dec 10, 3:04 AM."
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(byTestId("remote-control-relay-notes")?.textContent).toContain("A wrong pair code was sent")
+		fireEvent.click(screen.getByTestId("remote-control-relay-notes-clear"))
+		await waitFor(() => expect(clearNotesRequests).toBe(1))
+	})
+
+	it("shows no notes line and no Clear button with no notes, and none beside the self-check line", async () => {
+		;(extensionState.remoteControl as Record<string, unknown>).relayCheck =
+			"The relay's own check: it cannot write to its data folder."
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(byTestId("remote-control-relay-check")?.textContent).toContain("cannot write")
+		expect(byTestId("remote-control-relay-notes")).toBeNull()
+		expect(byTestId("remote-control-relay-notes-clear")).toBeNull()
 	})
 })

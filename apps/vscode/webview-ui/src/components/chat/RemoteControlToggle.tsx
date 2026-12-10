@@ -1,12 +1,12 @@
 import { RELAY_UNREACHABLE_PREFIX } from "@shared/ExtensionMessage"
-import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
+import { BooleanRequest, EmptyRequest, StringRequest } from "@shared/proto/cline/common"
 import {
 	ChatShareRequest,
 	type PairedDevice,
 	RelaySettingsRequest,
 	type RemoteControlStatus,
 } from "@shared/proto/cline/remote_control"
-import { VSCodeButton, VSCodeCheckbox, VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
+import { VSCodeButton, VSCodeCheckbox, VSCodeDropdown, VSCodeOption, VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
 import { Smartphone } from "lucide-react"
 import QRCode from "qrcode"
 import React, { useCallback, useEffect, useRef, useState } from "react"
@@ -17,6 +17,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { FileServiceClient, RemoteControlServiceClient } from "@/services/grpc-client"
 import { OPEN_REMOTE_CONTROL_SETTINGS } from "./remoteControlEvents"
+
+/** What "Automatic" found this computer to be, named in the icon choice. */
+const COMPUTER_KIND_LABELS: Record<string, string> = {
+	laptop: "Laptop",
+	desktop: "Desktop",
+	server: "Server",
+	vm: "Virtual machine",
+	unknown: "Computer",
+}
+
 import {
 	DeviceIcon,
 	deviceBrowser,
@@ -73,6 +83,7 @@ const NOTICE_SUMMARY: Record<string, string> = {
 	behind: "Behind, automatic updates off",
 	"update-failed": "Automatic update failed",
 	"newer-base": "New index.php available",
+	"newer-display": "Newer display code on the relay",
 }
 
 /** How often the open popover asks the relay for its devices again, so their lights stay current. */
@@ -109,6 +120,8 @@ const RemoteControlToggle: React.FC = () => {
 	const [relayUrl, setRelayUrl] = useState("")
 	const [relayKey, setRelayKey] = useState("")
 	const [relayPoll, setRelayPoll] = useState("")
+	// "Name shown on Remote Control": empty means the computer's own name, shown greyed in the box.
+	const [computerName, setComputerName] = useState("")
 	const [relayNote, setRelayNote] = useState("")
 	// Which of the two actions that cannot be undone is waiting for its confirmation, if either.
 	const [confirming, setConfirming] = useState<"" | "unpair-all" | "replace-key">("")
@@ -202,6 +215,7 @@ const RemoteControlToggle: React.FC = () => {
 		}
 		setRelayUrl((current) => current || relaySettings.url)
 		setRelayPoll((current) => current || String(relaySettings.pollIntervalMs))
+		setComputerName((current) => current || relaySettings.computerName || "")
 	}, [relaySettings])
 
 	const saveRelay = useCallback(async () => {
@@ -211,6 +225,8 @@ const RemoteControlToggle: React.FC = () => {
 				url: relayUrl.trim(),
 				pollIntervalMs: Number.parseInt(relayPoll, 10) || undefined,
 				...(relayKey.trim() ? { key: relayKey.trim() } : {}),
+				// Always sent, so clearing the box goes back to the computer's own name.
+				computerName: computerName.trim(),
 			})
 			const result = await RemoteControlServiceClient.setRelaySettings(request)
 			setRelayNote(result.error || result.note || "Saved.")
@@ -222,7 +238,26 @@ const RemoteControlToggle: React.FC = () => {
 		} finally {
 			setBusy(false)
 		}
-	}, [relayUrl, relayPoll, relayKey])
+	}, [relayUrl, relayPoll, relayKey, computerName])
+
+	// Saved on its own, the moment it changes, as the update choice is.
+	const saveComputerIcon = useCallback(
+		async (computerIcon: string) => {
+			if (relaySettings && relaySettings.computerIcon === computerIcon) {
+				return
+			}
+			try {
+				const result = await RemoteControlServiceClient.setRelaySettings(RelaySettingsRequest.create({ computerIcon }))
+				if (result.error) {
+					setRelayNote(result.error)
+				}
+			} catch (error) {
+				console.error("Failed to save the computer's icon:", error)
+				setRelayNote("Could not reach the extension.")
+			}
+		},
+		[relaySettings],
+	)
 
 	// Saved on its own, the moment it changes: it is a choice, not a field typed with the others.
 	const saveAutoUpdate = useCallback(
@@ -383,6 +418,18 @@ const RemoteControlToggle: React.FC = () => {
 		},
 		[chatId],
 	)
+
+	const clearRelayNotes = useCallback(() => {
+		RemoteControlServiceClient.clearRelayNotes(EmptyRequest.create({})).catch((error) =>
+			console.error("Failed to clear the Remote Control notes:", error),
+		)
+	}, [])
+
+	const setNewChatsAllowed = useCallback((allowed: boolean) => {
+		RemoteControlServiceClient.setNewChatsAllowed(BooleanRequest.create({ value: allowed })).catch((error) =>
+			console.error("Failed to change whether the phone may start new chats here:", error),
+		)
+	}, [])
 
 	// The error a device listing left in the pairing note, so the next listing that succeeds clears it
 	// (a listing made while the relay was reconnecting must not leave "not connected" under a connected
@@ -719,6 +766,22 @@ const RemoteControlToggle: React.FC = () => {
 										{status.relayCheck}
 									</div>
 								) : null}
+								{status?.relayNotes ? (
+									<div className="flex items-start gap-1.5 mt-1" data-testid="remote-control-relay-notes">
+										<span className="min-w-0 flex-1 text-xs text-muted-foreground wrap-anywhere">
+											{status.relayNotes}
+										</span>
+										<button
+											aria-label="Clear these notes"
+											className="shrink-0 bg-transparent border-0 p-0 text-[var(--vscode-foreground)] cursor-pointer opacity-70 hover:opacity-100"
+											data-testid="remote-control-relay-notes-clear"
+											onClick={clearRelayNotes}
+											title="Clear these notes"
+											type="button">
+											<span className="codicon codicon-close text-[11px]" />
+										</button>
+									</div>
+								) : null}
 								{relayDetailsOpen ? (
 									<div
 										className="mt-1.5 ml-5 flex flex-col gap-1 text-xs text-muted-foreground select-all"
@@ -804,6 +867,15 @@ const RemoteControlToggle: React.FC = () => {
 								Share this chat with my devices
 							</VSCodeCheckbox>
 						) : null}
+
+						<VSCodeCheckbox
+							checked={status?.newChatsAllowed !== false}
+							className="mb-4"
+							data-testid="remote-control-new-chats-allowed"
+							disabled={!status?.enabled}
+							onChange={(event) => setNewChatsAllowed((event.target as HTMLInputElement).checked)}>
+							Let your phone start new chats here
+						</VSCodeCheckbox>
 
 						<div className="mb-4 text-xs" data-testid="remote-control-devices">
 							<div className="flex items-center gap-1.5 mb-1.5">
@@ -925,6 +997,31 @@ const RemoteControlToggle: React.FC = () => {
 										onChange={(event) => void saveAutoUpdate((event.target as HTMLInputElement).checked)}>
 										Keep the relay up to date automatically
 									</VSCodeCheckbox>
+									<VSCodeTextField
+										data-testid="relay-computer-name-input"
+										onInput={(event) => setComputerName((event.target as HTMLInputElement).value)}
+										placeholder={relaySettings?.computerNameDetected ?? ""}
+										value={computerName}>
+										<span className="text-xs text-muted-foreground">Name shown on Remote Control</span>
+									</VSCodeTextField>
+									<div className="flex flex-col gap-0.5">
+										<label className="text-xs text-muted-foreground" htmlFor="relay-computer-icon">
+											Icon
+										</label>
+										<VSCodeDropdown
+											data-testid="relay-computer-icon"
+											disabled={busy}
+											id="relay-computer-icon"
+											onChange={(event) => void saveComputerIcon((event.target as HTMLSelectElement).value)}
+											value={relaySettings?.computerIcon || "auto"}>
+											<VSCodeOption value="auto">
+												{`Automatic (${COMPUTER_KIND_LABELS[relaySettings?.computerKindDetected ?? ""] ?? "Computer"})`}
+											</VSCodeOption>
+											<VSCodeOption value="laptop">Laptop</VSCodeOption>
+											<VSCodeOption value="desktop">Desktop</VSCodeOption>
+											<VSCodeOption value="server">Server</VSCodeOption>
+										</VSCodeDropdown>
+									</div>
 									<div className="flex gap-1.5 items-center">
 										<VSCodeButton data-testid="relay-save" disabled={busy} onClick={saveRelay}>
 											Save relay

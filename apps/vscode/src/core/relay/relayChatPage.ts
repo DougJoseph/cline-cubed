@@ -62,6 +62,37 @@ body.in-chat .brand{display:none}
 .chat-link .edit-name{background:none;border:1px solid var(--border);color:var(--muted);margin:0 0 0 .5rem;flex-shrink:0}
 .chat-rename{display:flex;gap:.4rem;align-items:center}
 .chat-rename input{flex:1;min-width:0;font-size:16px}
+.list-head{display:flex;align-items:center;gap:.5rem}
+.list-head h1{flex:1;min-width:0}
+.list-head .icon-button svg{width:1.15rem;height:1.15rem}
+#list-search{width:100%;box-sizing:border-box;font-size:16px;margin:0 0 .5rem}
+#list-view{padding-bottom:4.5rem}
+.new-session{position:fixed;right:1rem;bottom:1rem;z-index:10;border-radius:999px;padding:.75rem 1.15rem;margin:0;font-weight:600;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.new-session:disabled{opacity:.6}
+.window-group{margin:.6rem 0 .2rem;display:flex;align-items:center;gap:.5rem;font-weight:600}
+.window-group svg{width:1.2rem;height:1.2rem;flex-shrink:0}
+.window-row .sub{display:block;font-size:var(--fs-small);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.computer-group{margin:.4rem 0 .9rem}
+.devices{margin:0 0 1.2rem}
+.devices-head{font-size:1.05rem}
+.devices.folded .devices-head .chevron{transform:rotate(-90deg)}
+.devices.folded .devices-body{display:none}
+.add-device{background:none;border:1px solid var(--border);color:var(--fg);margin:.5rem 0 0}
+.connect-steps{margin:0 0 1rem;padding-left:1.3rem}
+.connect-steps li{margin:.35rem 0}
+.computer-head{display:flex;align-items:center;gap:.5rem;width:100%;background:none;border:0;border-radius:0;padding:.3rem 0;margin:0;color:var(--fg);font-weight:600;text-align:left}
+.computer-head svg{width:1.3rem;height:1.3rem;flex-shrink:0}
+.computer-head .computer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.computer-head .computer-count{color:var(--muted);font-weight:400;font-size:var(--fs-small)}
+.computer-head .chevron{margin-left:auto;color:var(--muted);transition:transform .15s}
+.computer-group.folded .chevron{transform:rotate(-90deg)}
+.computer-group.folded .computer-chats{display:none}
+.computer-chats{margin-left:.6rem;padding-left:.65rem;border-left:1px solid var(--border)}
+.computer-chats>.card{position:relative}
+.computer-chats>.card::before{content:"";position:absolute;left:calc(-.65rem - 1px);top:50%;width:.65rem;border-top:1px solid var(--border)}
+.chat-head .folder svg{width:.85rem;height:.85rem;vertical-align:-.12rem;margin-right:.2rem}
+.name-sheet .folder svg{width:1rem;height:1rem;vertical-align:-.18rem;margin-right:.25rem}
+#chat-computer:not(:empty)+#chat-folder:not(:empty)::before{content:" · "}
 .chat-head .name{font-size:.95rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-head .folder{font-size:.75rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .menu{position:absolute;right:1rem;top:3.1rem;background:var(--code-bg);border:1px solid var(--border);border-radius:var(--radius);padding:.3rem;min-width:10rem}
@@ -176,6 +207,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 .section-head button{font-size:.8rem;padding:.25rem .6rem;margin:0}
 .notice{color:var(--muted)}
 .fail-line{color:var(--fail)}
+.pair-facts{white-space:pre-line;opacity:.7;font-size:13px}
 </style>
 <div id="app">
 	<section id="pair-view" class="hidden">
@@ -186,12 +218,26 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			<button type="submit">Pair</button>
 		</form>
 		<p id="pair-error" class="fail-line"></p>
+		<p id="pair-facts" class="pair-facts"></p>
 	</section>
 	<section id="list-view" class="hidden">
-		<h1>Your shared chats</h1>
+		<div id="devices" class="devices folded">
+			<button type="button" id="devices-head" class="computer-head devices-head" aria-expanded="false"><span class="computer-name">Devices</span><span id="devices-count" class="computer-count">0</span><span class="chevron" aria-hidden="true">▾</span></button>
+			<div id="devices-body" class="devices-body">
+				<div id="device-list"></div>
+				<button type="button" id="add-device" class="add-device">+ Add device</button>
+			</div>
+		</div>
+		<div class="list-head">
+			<h1>Your shared chats</h1>
+			<button type="button" class="icon-button" id="search-button" aria-label="Search chats" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5 21 21"></path></svg></button>
+		</div>
+		<input id="list-search" class="hidden" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
 		<p id="list-note" class="notice hidden"></p>
 		<div id="chat-list"></div>
+		<p id="list-no-match" class="notice hidden">No chats match</p>
 		<p id="list-empty" class="notice hidden">No chats are shared yet. In Cline Cubed, open a chat's Remote Control popover and turn on <strong>Share this chat with my devices</strong>.</p>
+		<button type="button" id="new-session" class="new-session hidden">+ New Cline Cubed Session</button>
 	</section>
 	<section id="chat-view" class="hidden">
 		<div class="bar chat-head"><div class="bar-inner">
@@ -199,7 +245,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				<a class="icon-button" href="#" aria-label="Back to the chat list">&lsaquo;</a>
 				<div class="titles" id="chat-titles" role="button" tabindex="0" aria-label="The chat's whole name">
 					<div class="name" id="chat-title"></div>
-					<div class="folder" id="chat-folder"></div>
+					<div class="folder" id="chat-place"><span id="chat-computer"></span><span id="chat-folder"></span></div>
 				</div>
 				<button type="button" class="icon-button ring hidden" id="ring" aria-label="Context in use">
 					<svg viewBox="0 0 36 36" aria-hidden="true"><circle class="track" cx="18" cy="18" r="15.5"></circle><circle class="arc" id="ring-arc" cx="18" cy="18" r="15.5" transform="rotate(-90 18 18)"></circle></svg>
@@ -249,7 +295,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 (function () {
 	var base = location.pathname.replace(/[^/]*$/, "");
 	var views = { pair: el("pair-view"), list: el("list-view"), chat: el("chat-view") };
-	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [], drawn: {}, more: false, wholeFor: "", earlierFor: "", earlierTimer: null, parts: null, keepPlace: false };
+	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [], drawn: {}, more: false, wholeFor: "", earlierFor: "", earlierTimer: null, parts: null, keepPlace: false, listChats: [], listGrouped: false, listQuery: "", chatComputers: {}, listWindows: [], newChatAsked: "", movedTo: "" };
 	/**
 	 * Cline Cubed: how this phone loads a chat, chosen in the menu and kept in localStorage as the theme is:
 	 * "latest" (the latest messages, earlier ones as the reader nears the top) or "all" (every message at
@@ -336,8 +382,49 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				}
 				return body;
 			});
+		}).catch(function (error) {
+			// A request the caller expects may fail (options.quiet) is the caller's to note.
+			if (!options.quiet) { pageLog("request", init.method + " " + route + ": " + (error && error.message ? error.message : error)); }
+			throw error;
 		});
 	}
+
+	/**
+	 * Cline Cubed: the page's own log. Every script error, failed request, reload the page starts itself
+	 * and "not paired" answer is noted in localStorage, the newest PAGE_LOG_MOST kept, each stamped with
+	 * a time later than the one before it. Once the relay recognizes this device the page writes the
+	 * log to its own record in the relay's page-log store, where Cline Cubed reads it into its own log.
+	 * The page sends the log whole each time, so an entry Cline Cubed was not there to read is sent
+	 * again. Without storage nothing is kept.
+	 */
+	var PAGE_LOG_KEY = "cline-cubed-relay-log:" + base;
+	var PAGE_LOG_MOST = 100;
+	function readPageLog() {
+		try {
+			var kept = JSON.parse(window.localStorage.getItem(PAGE_LOG_KEY) || "[]");
+			return Array.isArray(kept) ? kept : [];
+		} catch (error) {
+			return [];
+		}
+	}
+	function pageLog(kind, text) {
+		var kept = readPageLog();
+		var last = kept.length ? Number(kept[kept.length - 1].at) || 0 : 0;
+		kept.push({ at: Math.max(Date.now(), last + 1), kind: kind, text: String(text).slice(0, 600), code: DISPLAY_LABEL });
+		try { window.localStorage.setItem(PAGE_LOG_KEY, JSON.stringify(kept.slice(-PAGE_LOG_MOST))); } catch (error) {}
+	}
+	function sendPageLog() {
+		var kept = readPageLog();
+		if (!kept.length) { return; }
+		api("store/page-log/me", { method: "POST", quiet: true, body: { value: { entries: kept } } }).catch(function () {});
+	}
+	window.addEventListener("error", function (event) {
+		pageLog("error", (event && event.message ? event.message : "script error") + (event && event.lineno ? " (line " + event.lineno + ")" : ""));
+	});
+	window.addEventListener("unhandledrejection", function (event) {
+		var reason = event && event.reason;
+		pageLog("error", "unhandled: " + (reason && reason.message ? reason.message : reason));
+	});
 
 	function show(name) {
 		Object.keys(views).forEach(function (key) { views[key].classList.toggle("hidden", key !== name); });
@@ -355,33 +442,208 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 
 	/**
 	 * Cline Cubed: the relay answers "not paired" whenever no credential in a request matched a record,
-	 * and that includes a request the browser sent without this device's cookie, as a phone's browser
-	 * can after a tab sat idle, while the device's pairing record is still on the relay. So the page
-	 * reloads once before believing "not paired": a reload sends the cookie again and asks the relay
-	 * afresh. If the relay still says "not paired" after that reload, the device is not paired. The
-	 * reload is marked in sessionStorage, so it happens once per wrong answer and never over and over;
-	 * without storage the page cannot tell its first reload from its tenth and believes the relay.
+	 * and that includes a request the browser sent without this device's cookie while the device's
+	 * pairing record is still on the relay. The cookie is the browser's to send or withhold, and the
+	 * page cannot see it. So a recognized device keeps something of its own: an RSA key pair made by
+	 * the browser, the private half not extractable, kept in the browser's database. The page gives
+	 * the relay the public half. While Cline Cubed runs it keeps a pairing code, encrypted to that key,
+	 * in a file on the relay anyone may fetch and only this device can read. Told "not paired", the
+	 * page decrypts its code and pairs again, as it would with a typed code; the pair screen is shown
+	 * only when that fails. A browser without the cryptography or the database behaves as a page with
+	 * no key.
 	 */
-	var UNPAIRED_RELOAD_MARK = "cline-cubed-relay-unpaired-reload:" + base;
+	var KEY_DATABASE = "cline-cubed-relay-keys";
+	var SENT_CODE_KEY = "cline-cubed-relay-sent-code:" + base;
+	var PROOF_TRIES = 15;
+	var PROOF_EVERY_MS = 2000;
+	var ownProof = { answered: "", timer: null };
 
-	function notePaired() {
-		try {
-			window.sessionStorage.removeItem(UNPAIRED_RELOAD_MARK);
-		} catch (error) {}
+	function subtle() { return window.crypto && window.crypto.subtle ? window.crypto.subtle : null; }
+
+	function keyRecord(write) {
+		return new Promise(function (resolve, reject) {
+			if (!window.indexedDB) { reject(new Error("this browser has no database")); return; }
+			var open = window.indexedDB.open(KEY_DATABASE, 1);
+			open.onupgradeneeded = function () { open.result.createObjectStore("keys"); };
+			open.onerror = function () { reject(open.error || new Error("the browser refused its database")); };
+			open.onsuccess = function () {
+				var request;
+				try {
+					var store = open.result.transaction("keys", write ? "readwrite" : "readonly").objectStore("keys");
+					request = write ? store.put(write, base) : store.get(base);
+				} catch (error) {
+					reject(error);
+					return;
+				}
+				request.onerror = function () { reject(request.error || new Error("the browser's database failed")); };
+				request.onsuccess = function () { resolve(write || request.result || null); };
+			};
+		});
 	}
 
-	function reloadBeforeBelievingUnpaired() {
-		try {
-			if (window.sessionStorage.getItem(UNPAIRED_RELOAD_MARK) !== null) {
-				window.sessionStorage.removeItem(UNPAIRED_RELOAD_MARK);
-				return false;
-			}
-			window.sessionStorage.setItem(UNPAIRED_RELOAD_MARK, "1");
-		} catch (error) {
+	function toBase64(buffer) {
+		var bytes = new Uint8Array(buffer), text = "";
+		for (var i = 0; i < bytes.length; i++) { text += String.fromCharCode(bytes[i]); }
+		return window.btoa(text);
+	}
+	function fromBase64(text) {
+		var raw = window.atob(text), bytes = new Uint8Array(raw.length);
+		for (var i = 0; i < raw.length; i++) { bytes[i] = raw.charCodeAt(i); }
+		return bytes;
+	}
+
+	/** This device's key record, made first when make is set and there is none. Null without one. */
+	function ownKey(make) {
+		if (!subtle()) { return Promise.resolve(null); }
+		return keyRecord().then(function (kept) {
+			if (kept || !make) { return kept; }
+			var shape = { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
+			return subtle().generateKey(shape, false, ["encrypt", "decrypt"]).then(function (pair) {
+				return subtle().exportKey("spki", pair.publicKey).then(function (spki) {
+					return subtle().digest("SHA-256", spki).then(function (digest) {
+						var bytes = new Uint8Array(digest), id = "";
+						for (var i = 0; i < 16; i++) { id += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16); }
+						return keyRecord({ privateKey: pair.privateKey, spki: toBase64(spki), id: id });
+					});
+				});
+			});
+		});
+	}
+
+	function openWithOwnKey(record, sealed) {
+		return subtle().decrypt({ name: "RSA-OAEP" }, record.privateKey, fromBase64(sealed)).then(function (opened) {
+			var bytes = new Uint8Array(opened), text = "";
+			for (var i = 0; i < bytes.length; i++) { text += String.fromCharCode(bytes[i]); }
+			return text;
+		});
+	}
+
+	/** Gives the relay this device's public key, with the value Cline Cubed asked it to return if any. */
+	function presentOwnKey(proof, pairedItself) {
+		return ownKey(true).then(function (record) {
+			if (!record) { return null; }
+			var value = { key: record.spki, id: record.id };
+			if (pairedItself) { value.how = "self"; }
+			if (proof) { value.proof = proof; }
+			return api("store/keys/me", { method: "POST", quiet: true, body: { value: value } }).then(function () { return record; });
+		}).catch(function (error) {
+			if (!error || (error.code !== "store_not_found" && error.code !== "unknown_route")) { pageLog("key", error && error.message ? error.message : error); }
+			return null;
+		});
+	}
+
+	/**
+	 * Cline Cubed asks a device that paired itself to show it holds its key: it leaves a value sealed to
+	 * the key in the device's own record of the proofs store, and the page returns the value opened.
+	 * The page looks once on every load, and for a short while after pairing itself.
+	 */
+	function answerProof(record, triesLeft) {
+		if (ownProof.timer) { clearTimeout(ownProof.timer); ownProof.timer = null; }
+		api("store/proofs/me", { quiet: true }).then(function (body) {
+			var records = body.records || {}, sealed = "";
+			Object.keys(records).forEach(function (id) {
+				var value = records[id] && records[id].value;
+				if (value && typeof value.challenge === "string") { sealed = value.challenge; }
+			});
+			if (!sealed || sealed === ownProof.answered) { return false; }
+			return openWithOwnKey(record, sealed).then(function (opened) {
+				ownProof.answered = sealed;
+				return presentOwnKey(opened, true).then(function () { return true; });
+			});
+		}).catch(function (error) {
+			if (error && (error.code === "store_not_found" || error.code === "unknown_route")) { return true; }
+			pageLog("key", "proof: " + (error && error.message ? error.message : error));
 			return false;
+		}).then(function (done) {
+			if (!done && triesLeft > 1) {
+				ownProof.timer = setTimeout(function () { answerProof(record, triesLeft - 1); }, PROOF_EVERY_MS);
+			}
+		});
+	}
+
+	function howLoaded() {
+		var how = "";
+		try {
+			var entries = window.performance && window.performance.getEntriesByType ? window.performance.getEntriesByType("navigation") : [];
+			how = entries.length && entries[0].type ? String(entries[0].type) : "";
+		} catch (error) {}
+		var from = "";
+		try { from = document.referrer ? (document.referrer.indexOf(location.origin) === 0 ? "this site" : "another site") : "no referrer"; } catch (error) {}
+		return (how || "unknown") + ", from " + (from || "unknown");
+	}
+
+	/**
+	 * Pairs this device again with the code kept for its key. Resolves true when the relay then answers
+	 * "paired". facts is filled with what happened at each step. A code past its time is not sent, and
+	 * a code already sent is not sent again: a wrong code counts against this address at the relay.
+	 */
+	function pairWithOwnKey(facts) {
+		return ownKey(false).then(function (record) {
+			facts.key = record ? "held" : (subtle() && window.indexedDB ? "no key" : "no key (this browser cannot keep one)");
+			if (!record) { return false; }
+			return api("asset/pair-" + record.id + ".json", { quiet: true }, "&at=" + Date.now()).then(function (file) {
+				if (typeof file.code !== "string" || !(Number(file.until) > Date.now())) {
+					facts.file = "found, its code past its time";
+					return false;
+				}
+				var sentBefore = "";
+				try { sentBefore = window.localStorage.getItem(SENT_CODE_KEY) || ""; } catch (error) {}
+				if (sentBefore === file.code) {
+					facts.file = "found, its code already sent";
+					return false;
+				}
+				facts.file = "found";
+				return openWithOwnKey(record, file.code).then(function (code) {
+					try { window.localStorage.setItem(SENT_CODE_KEY, file.code); } catch (error) {}
+					return api("pair", { method: "POST", quiet: true, body: { code: code, name: navigator.userAgent } });
+				}).then(function () {
+					facts.pair = "accepted";
+					return api("pairing", { quiet: true }).then(function (who) {
+						facts.after = who.paired ? "paired" : "still not paired";
+						return !!who.paired;
+					});
+				}, function (error) {
+					facts.pair = "refused: " + (error && error.message ? error.message : error);
+					return false;
+				});
+			}, function (error) {
+				facts.file = "not found: " + (error && error.message ? error.message : error);
+				return false;
+			});
+		}).catch(function (error) {
+			facts.key = "failed: " + (error && error.message ? error.message : error);
+			return false;
+		});
+	}
+
+	function showPairFacts(facts) {
+		var lines = ["This device was told it is not paired.", "Loaded: " + facts.loaded, "Its own key: " + facts.key];
+		if (facts.file) { lines.push("Its pairing file: " + facts.file); }
+		if (facts.pair) { lines.push("Pairing itself: " + facts.pair); }
+		if (facts.after) { lines.push("Asked again: " + facts.after); }
+		el("pair-facts").textContent = lines.join("\n");
+	}
+
+	function recognized(hash, pairedItself) {
+		el("pair-facts").textContent = "";
+		startPresence();
+		sendPageLog();
+		presentOwnKey("", pairedItself).then(function (record) {
+			if (record) { answerProof(record, pairedItself ? PROOF_TRIES : 1); }
+		});
+		if (hash.indexOf("session_") === 0) {
+			openChat(hash.slice(8));
+		} else {
+			showList();
 		}
-		window.location.reload();
-		return true;
+	}
+
+	/** Whether this tab paired itself in the last minute: a reload in that time still owes its key. */
+	function pairedItselfLately() {
+		try {
+			var at = Number(window.sessionStorage.getItem("cc-paired-itself") || 0);
+			return at > 0 && Date.now() - at < 60000;
+		} catch (error) { return false; }
 	}
 
 	function route() {
@@ -389,23 +651,27 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		closeSheet();
 		setStatus("");
 		var hash = location.hash.replace(/^#/, "");
+		var epoch = state.epoch;
 		api("pairing").then(function (who) {
-			if (!who.paired) {
-				if (hash.indexOf("pair-") !== 0 && reloadBeforeBelievingUnpaired()) { return; }
+			if (who.paired) { recognized(hash, pairedItselfLately()); return; }
+			if (hash.indexOf("pair-") === 0) {
 				show("pair");
-				if (hash.indexOf("pair-") === 0) {
-					el("pair-code").value = hash.slice(5);
-					pair();
-				}
+				el("pair-code").value = hash.slice(5);
+				pair();
 				return;
 			}
-			notePaired();
-			startPresence();
-			if (hash.indexOf("session_") === 0) {
-				openChat(hash.slice(8));
-			} else {
-				showList();
-			}
+			var facts = { loaded: howLoaded() };
+			return pairWithOwnKey(facts).then(function (paired) {
+				pageLog("refusal", JSON.stringify(facts));
+				if (epoch !== state.epoch) { return; }
+				if (paired) {
+					try { window.sessionStorage.setItem("cc-paired-itself", String(Date.now())); } catch (error) {}
+					recognized(hash, true);
+					return;
+				}
+				showPairFacts(facts);
+				show("pair");
+			});
 		}).catch(function (error) { setStatus(error.message); });
 	}
 
@@ -452,60 +718,239 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 
 	/**
 	 * The shared chats, each with its id, name and whether it is working: from the relay's chats store,
-	 * which Cline Cubed keeps, or from the relay's own list where the relay has no stores.
+	 * which Cline Cubed keeps, or from the relay's own list where the relay has no stores. A chat from the
+	 * store also carries the computer it is on, when its Cline Cubed sends one, and when its record was
+	 * last written (at, in seconds); grouped says the chats came from the store.
 	 */
 	function loadChats() {
-		var listed = function () { return api("chats").then(function (body) { return body.chats || []; }); };
+		var listed = function () {
+			return api("chats").then(function (body) { return { grouped: false, chats: body.chats || [] }; });
+		};
 		return api("store/chats").then(function (body) {
 			if (!body || !body.records) { return listed(); }
-			return Object.keys(body.records).map(function (id) {
-				var value = body.records[id].value || {};
-				return { id: id, name: value.name || "", working: !!value.working };
-			});
+			return {
+				grouped: true,
+				// A new chat still waiting for its first message is opened by the device that asked for it, and
+				// is not listed.
+				chats: Object.keys(body.records).filter(function (id) {
+					return !(body.records[id].value && body.records[id].value.pending);
+				}).map(function (id) {
+					var value = body.records[id].value || {};
+					return { id: id, name: value.name || "", working: !!value.working, computer: computerOf(value), at: Number(body.records[id].at) || 0 };
+				})
+			};
 		}, listed);
+	}
+
+	/** The computer a chat's record names, or null when it names none. */
+	function computerOf(value) {
+		var computer = value && value.computer;
+		if (!computer || typeof computer.name !== "string" || !computer.name.trim()) { return null; }
+		return { name: computer.name.trim(), kind: typeof computer.kind === "string" ? computer.kind : "unknown" };
+	}
+
+	var COMPUTER_ICON_PATHS = {
+		laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"></rect><path d="M2.5 18.5h19"></path>',
+		desktop: '<rect x="3" y="4" width="18" height="12" rx="1.5"></rect><path d="M9 20h6M12 16v4"></path>',
+		server: '<rect x="4" y="3.5" width="16" height="7" rx="1.5"></rect><rect x="4" y="13.5" width="16" height="7" rx="1.5"></rect><path d="M8 7h.01M8 17h.01"></path>',
+		vm: '<rect x="3" y="4" width="18" height="12" rx="1.5" stroke-dasharray="3 2"></rect><path d="M9 20h6M12 16v4"></path>',
+		unknown: '<rect x="3" y="4" width="18" height="12" rx="1.5"></rect><path d="M10 8.3a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9v.4M12 13.4h.01M9 20h6M12 16v4"></path>'
+	};
+
+	/** The icon drawn beside a computer's name, by the kind it was shown as. */
+	function computerIcon(kind) {
+		var known = Object.prototype.hasOwnProperty.call(COMPUTER_ICON_PATHS, kind) ? kind : "unknown";
+		var holder = document.createElement("span");
+		holder.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-kind="' + known + '">' + COMPUTER_ICON_PATHS[known] + "</svg>";
+		return holder.firstChild;
+	}
+
+	/** The open chat's computer, on the header's second line before its folder; null clears it. */
+	function setChatComputer(computer) {
+		var line = el("chat-computer");
+		line.textContent = "";
+		if (!computer) { return; }
+		line.appendChild(computerIcon(computer.kind));
+		line.appendChild(document.createTextNode(computer.name));
+	}
+
+	// Which computers' chats are folded away on this device, by the computer's name; "" is the group of
+	// chats whose record names no computer.
+	var FOLD_KEY = "cline-cubed-relay-folded";
+	var UNNAMED_COMPUTER = "Computer not named";
+	function foldedComputers() {
+		try {
+			var kept = JSON.parse(window.localStorage.getItem(FOLD_KEY) || "[]");
+			return Array.isArray(kept) ? kept : [];
+		} catch (error) { return []; }
+	}
+	function setFolded(key, folded) {
+		var kept = foldedComputers().filter(function (name) { return name !== key; });
+		if (folded) { kept.push(key); }
+		try { window.localStorage.setItem(FOLD_KEY, JSON.stringify(kept)); } catch (error) {}
+	}
+
+	/** Whether a chat's name holds every word of the search, ignoring case. */
+	function matchesSearch(chat, words) {
+		var name = (chat.name || "Untitled chat").toLowerCase();
+		return words.every(function (word) { return name.indexOf(word) !== -1; });
+	}
+
+	function chatCard(chat) {
+		var link = document.createElement("a");
+		link.className = "card chat-link";
+		link.href = "#session_" + chat.id;
+		var name = document.createElement("span");
+		name.className = "chat-name";
+		name.textContent = chat.name || "Untitled chat";
+		var pill = document.createElement("span");
+		pill.className = "pill";
+		pill.textContent = chat.working ? "Working" : "";
+		var edit = document.createElement("button");
+		edit.type = "button";
+		edit.className = "icon-button edit-name";
+		edit.setAttribute("aria-label", "Rename Chat");
+		edit.textContent = "✎";
+		edit.onclick = function (event) {
+			event.preventDefault();
+			event.stopPropagation();
+			renameFromList(link, chat);
+		};
+		link.appendChild(name);
+		link.appendChild(pill);
+		link.appendChild(edit);
+		return link;
+	}
+
+	/**
+	 * Draws the last chats loaded, under the search typed. Chats from the store go under the computer each
+	 * is on, newest group and newest chat first; a computer's heading folds its chats, and a search opens
+	 * every group it matches in without changing what is kept folded. A relay without stores keeps one
+	 * flat list.
+	 */
+	function drawList() {
+		var chats = state.listChats;
+		var words = state.listQuery.toLowerCase().split(/\s+/).filter(Boolean);
+		var matching = chats.filter(function (chat) { return matchesSearch(chat, words); });
+		var list = el("chat-list");
+		list.textContent = "";
+		el("list-empty").classList.toggle("hidden", chats.length > 0);
+		el("list-no-match").classList.toggle("hidden", chats.length === 0 || matching.length > 0);
+		if (!state.listGrouped) {
+			matching.forEach(function (chat) { list.appendChild(chatCard(chat)); });
+			return;
+		}
+		var groups = {};
+		var order = [];
+		matching.forEach(function (chat) {
+			var key = chat.computer ? chat.computer.name : "";
+			if (!groups[key]) {
+				groups[key] = { key: key, kind: "unknown", newest: -1, chats: [] };
+				order.push(groups[key]);
+			}
+			var group = groups[key];
+			group.chats.push(chat);
+			if (chat.at > group.newest) {
+				group.newest = chat.at;
+				group.kind = chat.computer ? chat.computer.kind : "unknown";
+			}
+		});
+		order.sort(function (a, b) { return b.newest - a.newest; });
+		var folded = foldedComputers();
+		order.forEach(function (group) {
+			group.chats.sort(function (a, b) { return b.at - a.at; });
+			var box = document.createElement("div");
+			box.className = "computer-group";
+			var isFolded = !words.length && folded.indexOf(group.key) !== -1;
+			box.classList.toggle("folded", isFolded);
+			var head = document.createElement("button");
+			head.type = "button";
+			head.className = "computer-head";
+			head.setAttribute("aria-expanded", isFolded ? "false" : "true");
+			head.appendChild(computerIcon(group.kind));
+			var name = document.createElement("span");
+			name.className = "computer-name";
+			name.textContent = group.key || UNNAMED_COMPUTER;
+			var count = document.createElement("span");
+			count.className = "computer-count";
+			count.textContent = String(group.chats.length);
+			var chevron = document.createElement("span");
+			chevron.className = "chevron";
+			chevron.setAttribute("aria-hidden", "true");
+			chevron.textContent = "▾";
+			head.appendChild(name);
+			head.appendChild(count);
+			head.appendChild(chevron);
+			head.onclick = function () {
+				var nowFolded = !box.classList.contains("folded");
+				box.classList.toggle("folded", nowFolded);
+				head.setAttribute("aria-expanded", nowFolded ? "false" : "true");
+				if (!words.length) { setFolded(group.key, nowFolded); }
+			};
+			var branches = document.createElement("div");
+			branches.className = "computer-chats";
+			group.chats.forEach(function (chat) { branches.appendChild(chatCard(chat)); });
+			box.appendChild(head);
+			box.appendChild(branches);
+			list.appendChild(box);
+		});
 	}
 
 	function showList() {
 		show("list");
 		var epoch = state.epoch;
-		loadChats().then(function (chats) {
+		Promise.all([loadChats(), loadWindows()]).then(function (both) {
+			var loaded = both[0];
 			if (epoch !== state.epoch) { return; }
+			state.listWindows = both[1];
+			el("new-session").classList.toggle("hidden", state.listWindows.length === 0);
+			drawDevices();
 			// While a chat is being renamed here, the list is left as it is until Save or Cancel.
 			if (state.listEditing) {
 				listLater(epoch);
 				return;
 			}
-			var list = el("chat-list");
-			list.textContent = "";
-			chats.forEach(function (chat) {
-				var link = document.createElement("a");
-				link.className = "card chat-link";
-				link.href = "#session_" + chat.id;
-				var name = document.createElement("span");
-				name.className = "chat-name";
-				name.textContent = chat.name || "Untitled chat";
-				var pill = document.createElement("span");
-				pill.className = "pill";
-				pill.textContent = chat.working ? "Working" : "";
-				var edit = document.createElement("button");
-				edit.type = "button";
-				edit.className = "icon-button edit-name";
-				edit.setAttribute("aria-label", "Rename Chat");
-				edit.textContent = "✎";
-				edit.onclick = function (event) {
-					event.preventDefault();
-					event.stopPropagation();
-					renameFromList(link, chat);
-				};
-				link.appendChild(name);
-				link.appendChild(pill);
-				link.appendChild(edit);
-				list.appendChild(link);
-			});
-			el("list-empty").classList.toggle("hidden", chats.length > 0);
+			state.listChats = loaded.chats;
+			state.listGrouped = loaded.grouped;
+			loaded.chats.forEach(function (chat) { state.chatComputers[chat.id] = chat.computer || null; });
+			drawList();
 			listLater(epoch);
 		}).catch(handleFailure);
 	}
+
+	/**
+	 * The search box beside the list's heading: opened and closed by its icon, kept through each redraw.
+	 * Leaving the box empty closes it too; a tap on the icon blurs the box before it clicks, so a click
+	 * just after that close is the same tap and does not open the box again.
+	 */
+	var searchClosedAt = 0;
+	function setSearchOpen(open) {
+		var box = el("list-search");
+		box.classList.toggle("hidden", !open);
+		el("search-button").setAttribute("aria-expanded", open ? "true" : "false");
+		if (open) {
+			box.focus();
+			return;
+		}
+		box.value = "";
+		if (state.listQuery) {
+			state.listQuery = "";
+			drawList();
+		}
+	}
+	el("search-button").onclick = function () {
+		if (Date.now() - searchClosedAt < 400) { return; }
+		setSearchOpen(el("list-search").classList.contains("hidden"));
+	};
+	el("list-search").addEventListener("input", function () {
+		state.listQuery = el("list-search").value.trim();
+		if (!state.listEditing) { drawList(); }
+	});
+	el("list-search").addEventListener("blur", function () {
+		if (el("list-search").classList.contains("hidden") || el("list-search").value.trim()) { return; }
+		searchClosedAt = Date.now();
+		setSearchOpen(false);
+	});
 
 	/** The list again in 5 seconds; a hidden tab schedules nothing, and showing it again refreshes at once. */
 	function listLater(epoch) {
@@ -559,6 +1004,216 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		el("list-note").classList.toggle("hidden", !text);
 	}
 
+	// ---- A new session -------------------------------------------------------------------------------
+
+	// How long the page waits for the VS Code window to open the new chat before saying it did not answer.
+	var NEW_CHAT_WAIT_MS = 30000;
+	var NO_ANSWER_NOTE = "That VS Code window did not answer. It may be closed or asleep.";
+
+	/**
+	 * The VS Code windows that can open a new chat: those with Remote Control connected, each listing itself
+	 * in the relay's windows store with its computer and folder. A relay or a Cline Cubed without the store
+	 * gives none, and the page then shows no button.
+	 */
+	function loadWindows() {
+		return api("store/windows").then(function (body) {
+			var records = (body && body.records) || {};
+			return Object.keys(records).map(function (id) {
+				var value = records[id].value || {};
+				return { id: id, folder: typeof value.folder === "string" ? value.folder : "", computer: computerOf(value), at: Number(records[id].at) || 0 };
+			});
+		}, function () { return []; });
+	}
+
+	/** The last part of a window's folder, which names it in the picker. */
+	function folderName(folder) {
+		var parts = String(folder || "").split(/[\/]/).filter(Boolean);
+		return parts.length ? parts[parts.length - 1] : "Window with no folder";
+	}
+
+	/** A new chat's id: the request's own, which is also the chat's id on the relay until its first message. */
+	function newChatId() {
+		var bytes = new Uint8Array(12);
+		crypto.getRandomValues(bytes);
+		return "new_" + Array.prototype.map.call(bytes, function (byte) { return (byte < 16 ? "0" : "") + byte.toString(16); }).join("");
+	}
+
+	/** The windows to choose from, under the computer each is on, as the list groups chats. */
+	function openWindowPicker(windows) {
+		closeMenu();
+		sheet.open = true;
+		sheet.mode = "windows";
+		el("scrim").classList.remove("hidden");
+		var box = el("sheet");
+		box.classList.remove("hidden");
+		box.textContent = "";
+		var grip = document.createElement("div");
+		grip.className = "grip";
+		box.appendChild(grip);
+		box.appendChild(sheetHead("×", "Close", closeSheet, "New Cline Cubed Session"));
+		appendWindowRows(box, windows);
+	}
+
+	/**
+	 * The windows under the computer each is on, computers and folders sorted by name; a tap on a folder asks
+	 * that window for a new chat. Used by the picker and by the Devices section.
+	 */
+	function appendWindowRows(box, windows) {
+		var groups = {};
+		var order = [];
+		windows.forEach(function (win) {
+			var key = win.computer ? win.computer.name : "";
+			if (!groups[key]) {
+				groups[key] = { key: key, kind: win.computer ? win.computer.kind : "unknown", windows: [] };
+				order.push(groups[key]);
+			}
+			groups[key].windows.push(win);
+		});
+		order.sort(function (a, b) { return a.key.localeCompare(b.key); });
+		order.forEach(function (group) {
+			var head = document.createElement("div");
+			head.className = "window-group";
+			head.appendChild(computerIcon(group.kind));
+			head.appendChild(document.createTextNode(group.key || UNNAMED_COMPUTER));
+			box.appendChild(head);
+			group.windows.sort(function (a, b) { return folderName(a.folder).localeCompare(folderName(b.folder)); });
+			group.windows.forEach(function (win) {
+				var row = document.createElement("button");
+				row.type = "button";
+				row.className = "step-row window-row";
+				var text = document.createElement("span");
+				text.className = "text";
+				text.textContent = folderName(win.folder);
+				var sub = document.createElement("span");
+				sub.className = "sub";
+				sub.textContent = win.folder;
+				text.appendChild(sub);
+				var chev = document.createElement("span");
+				chev.className = "chev";
+				chev.textContent = "›";
+				row.appendChild(text);
+				row.appendChild(chev);
+				row.onclick = function () {
+					if (state.newChatAsked) { return; }
+					askNewChat(win);
+				};
+				box.appendChild(row);
+			});
+		});
+	}
+
+	/**
+	 * The Devices section: each computer with a window connected, and that window's folder beneath it. It is
+	 * folded until opened, showing only its heading and the number of computers; this device remembers in
+	 * localStorage whether it was left open.
+	 */
+	var DEVICES_OPEN_KEY = "cline-cubed-relay-devices-open";
+	function devicesOpen() {
+		try { return window.localStorage.getItem(DEVICES_OPEN_KEY) === "1"; } catch (error) { return false; }
+	}
+	function showDevicesOpen(open) {
+		el("devices").classList.toggle("folded", !open);
+		el("devices-head").setAttribute("aria-expanded", open ? "true" : "false");
+	}
+	function drawDevices() {
+		var box = el("device-list");
+		box.textContent = "";
+		appendWindowRows(box, state.listWindows);
+		var computers = {};
+		state.listWindows.forEach(function (win) { computers[win.computer ? win.computer.name : ""] = true; });
+		el("devices-count").textContent = String(Object.keys(computers).length);
+		showDevicesOpen(devicesOpen());
+	}
+	el("devices-head").onclick = function () {
+		var open = el("devices").classList.contains("folded");
+		showDevicesOpen(open);
+		try { window.localStorage.setItem(DEVICES_OPEN_KEY, open ? "1" : "0"); } catch (error) {}
+	};
+
+	/**
+	 * How to connect another computer: the steps, and this relay's address. The key is never shown here;
+	 * it is read from Relay settings on a computer already connected.
+	 */
+	el("add-device").onclick = function () {
+		closeMenu();
+		sheet.open = true;
+		sheet.mode = "add-device";
+		el("scrim").classList.remove("hidden");
+		var box = el("sheet");
+		box.classList.remove("hidden");
+		box.textContent = "";
+		var grip = document.createElement("div");
+		grip.className = "grip";
+		box.appendChild(grip);
+		box.appendChild(sheetHead("×", "Close", closeSheet, "Connect your computer"));
+		var steps = document.createElement("ol");
+		steps.className = "connect-steps";
+		[
+			"Install Cline Cubed in VS Code on that computer.",
+			"Open the Remote Control popover.",
+			"Under Relay settings, enter this relay's address and key, then save.",
+			"Turn Remote Control on.",
+		].forEach(function (line) {
+			var item = document.createElement("li");
+			item.textContent = line;
+			steps.appendChild(item);
+		});
+		box.appendChild(steps);
+		box.appendChild(copySection("Relay address", location.origin + base));
+		var note = document.createElement("p");
+		note.className = "notice";
+		note.textContent = "The key is not shown here. Find it under Relay settings on a computer already connected.";
+		box.appendChild(note);
+	};
+
+	/**
+	 * Asks a window for a new chat: a request naming it, under a new id, which the window takes, opening an
+	 * empty chat under that same id. The page opens the chat as soon as the window lists it.
+	 */
+	function askNewChat(win) {
+		closeSheet();
+		var id = newChatId();
+		state.newChatAsked = id;
+		el("new-session").disabled = true;
+		setListNote("Opening a new chat in " + folderName(win.folder) + "…");
+		api("store/requests/" + id, { method: "POST", body: { value: { window: win.id } } }).then(function () {
+			waitForNewChat(id, Date.now());
+		}).catch(function (error) {
+			state.newChatAsked = "";
+			el("new-session").disabled = false;
+			setListNote("");
+			if (error && error.code === "not_paired") { handleFailure(error); return; }
+			setListNote("The new chat was not asked for: " + error.message);
+		});
+	}
+
+	/** Opens the new chat once the window lists it; after NEW_CHAT_WAIT_MS with nothing, says so. */
+	function waitForNewChat(id, since) {
+		if (state.newChatAsked !== id) { return; }
+		api("store/chats/" + id).then(function () {
+			if (state.newChatAsked !== id) { return; }
+			state.newChatAsked = "";
+			el("new-session").disabled = false;
+			location.hash = "#session_" + id;
+		}, function () {
+			if (state.newChatAsked !== id) { return; }
+			if (Date.now() - since >= NEW_CHAT_WAIT_MS) {
+				state.newChatAsked = "";
+				el("new-session").disabled = false;
+				setListNote(NO_ANSWER_NOTE);
+				return;
+			}
+			setTimeout(function () { waitForNewChat(id, since); }, 1000);
+		});
+	}
+
+	el("new-session").onclick = function () {
+		var windows = state.listWindows;
+		if (!windows.length || state.newChatAsked) { return; }
+		if (windows.length === 1) { askNewChat(windows[0]); return; }
+		openWindowPicker(windows);
+	};
+
 	/**
 	 * The open chat is no longer shared: the page stops asking for it, clears what it showed of it, and
 	 * goes back to the list of shared chats, which no longer lists it. A chat that is not shared is never
@@ -577,6 +1232,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		state.working = false;
 		el("chat-title").textContent = "";
 		el("chat-folder").textContent = "";
+		setChatComputer(null);
 		el("messages").textContent = "";
 		if (location.hash) { history.replaceState(null, "", location.pathname + location.search); }
 		setListNote(NO_LONGER_SHARED_NOTE);
@@ -593,8 +1249,25 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		setStatus(error.message);
 	}
 
+	/**
+	 * The computer an opened chat is on: what the list last read for it, at once, then the chat's own
+	 * record. A relay without stores, or a record that names no computer, leaves the line to the folder.
+	 */
+	function showChatComputer(chatId) {
+		setChatComputer(state.chatComputers[chatId] || null);
+		api("store/chats/" + encodeURIComponent(chatId)).then(function (body) {
+			// The answer may come after the chat was left, or after this page was replaced where it stood.
+			if (state.chatId !== chatId || !el("chat-computer")) { return; }
+			var computer = computerOf(body && body.record && body.record.value);
+			state.chatComputers[chatId] = computer;
+			setChatComputer(computer);
+		}, function () {});
+	}
+
 	function openChat(chatId) {
 		setListNote("");
+		state.newChatAsked = "";
+		state.movedTo = "";
 		show("chat");
 		pending = { auto: {}, decision: null, rename: null, compact: null, message: null };
 		state.meta = null;
@@ -608,6 +1281,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		el("chat-title").textContent = "";
 		el("chat-folder").textContent = "";
 		el("messages").textContent = "";
+		showChatComputer(chatId);
 		stopListening("");
 		clearAttachments();
 		setComposerNote("");
@@ -671,6 +1345,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			} catch (error) {
 				return false;
 			}
+			pageLog("reload", "for new chat display code " + label);
 			window.location.reload();
 			return true;
 		}
@@ -735,6 +1410,12 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			}
 			state.cursor = body.cursor || state.cursor;
 			events.forEach(apply);
+			if (state.movedTo) {
+				var movedTo = state.movedTo;
+				state.movedTo = "";
+				location.replace("#session_" + movedTo);
+				return;
+			}
 			// A message grew by text the page does not hold the start of: ask for the chat whole.
 			if (state.wholeNeeded) {
 				state.wholeNeeded = false;
@@ -958,6 +1639,9 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				if (index === -1) { state.messages.push(message); } else { state.messages[index] = message; }
 			});
 			state.messages.sort(function (a, b) { return a.ts - b.ts; });
+		} else if (event.kind === "moved") {
+			// A new chat's first message started the chat: it now lives under its own id.
+			if (typeof payload.to === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(payload.to)) { state.movedTo = payload.to; }
 		} else if (event.kind === "working") {
 			state.working = !!payload.working;
 		} else if (event.kind === "title") {
@@ -1732,7 +2416,11 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		name.textContent = el("chat-title").textContent;
 		var folder = document.createElement("div");
 		folder.className = "folder";
-		folder.textContent = el("chat-folder").textContent;
+		var computer = el("chat-computer").cloneNode(true);
+		computer.removeAttribute("id");
+		folder.appendChild(computer);
+		if (computer.textContent && el("chat-folder").textContent) { folder.appendChild(document.createTextNode(" · ")); }
+		folder.appendChild(document.createTextNode(el("chat-folder").textContent));
 		var rename = document.createElement("button");
 		rename.type = "button";
 		rename.id = "name-sheet-rename";

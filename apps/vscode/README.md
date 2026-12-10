@@ -57,7 +57,9 @@ receives raw image bytes.
   reply; Tab puts it in the box, and nothing is sent on its own.
 - **Remote control from your phone** — share a chat, pair a phone or another browser with a QR
   code, and read along, send messages and images, answer the model's questions with a tap, approve or deny commands, and change Auto-approve
-  from anywhere, through a relay you host yourself. The chat keeps running on your machine.
+  from anywhere, through a relay you host yourself. The chat keeps running on your machine. Your
+  shared chats are grouped by computer, and you can search them, start a new chat from the phone,
+  and see every connected computer under Devices.
 - **Chats that keep their context** — compaction goes by the token count your model's server
   really reports, so it happens far less often and keeps far more; and with **Always Remembered
   Files**, the files your agent must never forget go with every request, where no compaction can
@@ -292,6 +294,17 @@ open the relay's address and type it in. Each code works once, for ten minutes. 
 stays paired for 30 days from its last use, and **Remove** in the Remote Control UX ends it at once.
 **Unpair every device**, in the devices popup, ends every pairing at once.
 
+**A paired device keeps itself paired.** Each paired browser makes a key of its own, which never
+leaves that browser. If the browser loses its pairing, the Remote Control page pairs itself again
+with that key and goes on showing your chats. A device removed in the Remote Control UX cannot pair
+itself again.
+
+**Only devices you paired are kept.** A new device stays only if it was paired with a code asked for
+in the Remote Control UX, or shows the key of a device already paired. One code admits one device,
+and asking for a new code closes the unused place of an earlier one. Any other device is removed
+within a minute, nothing it sends is acted on, and the Remote Control UX notes the removal. Five
+wrong pair codes lock pairing from that address for an hour.
+
 **Replace the relay key**, under Relay settings, gives the relay a new key. The old key keeps working
 until the new one is confirmed, so a failed step never locks you out.
 
@@ -304,8 +317,15 @@ so.
 **When the relay has a problem**, Cline Cubed asks the relay to check itself, and the Remote Control
 UX says what the check found, such as that the relay cannot write to its data folder.
 
+**The Cline Cubed log records what happens on Remote Control:** each pair code made, each device
+paired or removed, each message, approval and new chat from a device (with the device's name, never
+the message text), a wrong pair code, a relay that answers again after failing and how long it was
+down, and the errors the Remote Control page met on each device.
+
 **On your phone**, the relay's own page lists your shared chats and opens each one with its messages
-in order. From there you can send a message, answer a question from the model by tapping one of its choices, approve or deny a command that is waiting, switch
+in order. A long chat opens at its latest 30 messages, and earlier ones load as you scroll up, back to
+"Start of chat". To get a whole chat at once, choose **Load the whole chat** in its ··· menu; that phone
+remembers the choice. From there you can send a message, answer a question from the model by tapping one of its choices, approve or deny a command that is waiting, switch
 Auto-approve choices, rename the chat, watch its context fill up, and compact it when it is the chat
 open in VS Code. Each message shows the time it was sent; rest the pointer on it, or tap it, to see
 the full date with seconds. When the model asks for your go, the page's empty message box offers the suggested
@@ -313,6 +333,25 @@ reply too: tap **Tab**, or press the Tab key on a desktop browser, to put it in 
 to add images, or paste or drop them; each one is shrunk to fit what your relay's server accepts.
 Tap the microphone to talk instead of type, in browsers that have speech recognition. The page comes
 in light and dark, dark by default.
+
+**Your chats, by computer.** The phone's list groups the shared chats under each computer, with its
+icon (laptop, desktop, server or virtual machine), its name and how many chats it shares. The
+computer with the newest activity comes first, and so does the newest chat within each. Tap a
+computer's name to fold its chats away. The name and icon start as the computer's own and can be
+changed under Relay settings: **Name shown on Remote Control** and **Icon**.
+
+**Search.** The search icon beside "Your shared chats" narrows the list to the chats whose names hold
+every word you type, across every computer.
+
+**Start a new chat from the phone.** **+ New Cline Cubed Session** starts a new chat; with more than
+one VS Code window connected, it asks which one. The new chat opens in front in that window, and your
+first message, with any images, starts it.
+
+**Devices.** The Devices section, at the top of the list and folded until you tap it, shows each
+computer with Cline Cubed connected and that computer's folders; tap a folder to start a new chat
+there. **+ Add device** shows how to connect another computer. Each VS Code window has a setting in
+the Remote Control UX, **Let your phone start new chats here**, on by default; with it off, that
+window is not listed and the phone cannot start chats in it.
 
 **Which device sent it.** In VS Code's chat, a message sent from a paired device shows a small icon
 of that device beside its time. Rest the pointer on the time or the icon to see the full date and
@@ -356,7 +395,11 @@ still unused, and a few pasted screenshots could force a compaction on a nearly 
 Cubed goes by the token count your model's server actually reports, and does not count image data
 as text. When a compaction does happen, a quarter of the usable window is kept word for word on a
 large context window. The room left for a reply is measured the same way, so a long conversation no
-longer squeezes it.
+longer squeezes it. Compaction fires before the window is completely full, because the window must also
+hold the model's reply, and compacting needs room to write its summary. The context meter in the chat
+header shows where that point is: the bar is gray up to it and reddish-gray from there to the end of the
+context window, so compaction happens when the fill reaches the reddish-gray part. Rest the pointer on
+the bar to see the token count where compaction fires.
 
 ### Images past the limit are sent as short descriptions
 

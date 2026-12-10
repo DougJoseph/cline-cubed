@@ -1,4 +1,9 @@
-import { readRelaySettingsGlobally, setRelaySettingsGlobally } from "@cline/core"
+import {
+	RELAY_COMPUTER_ICONS,
+	type RelayComputerIconChoice,
+	readRelaySettingsGlobally,
+	setRelaySettingsGlobally,
+} from "@cline/core"
 import type { RelaySettings, RelaySettingsRequest } from "@shared/proto/cline/remote_control"
 import { probeRelayAddress, validateRelayUrl } from "../../relay/relayClient"
 import { describeRelaySettings } from "../../relay/relaySettingsView"
@@ -7,6 +12,10 @@ import { remoteControlManager } from "./remoteControlManager"
 
 const MIN_POLL_MS = 200
 const MAX_POLL_MS = 60_000
+
+function isComputerIconChoice(icon: string): icon is RelayComputerIconChoice {
+	return icon === "auto" || (RELAY_COMPUTER_ICONS as readonly string[]).includes(icon)
+}
 
 /**
  * Change any part of the relay configuration. A field that is absent keeps its stored value, so the
@@ -27,6 +36,13 @@ export async function setRelaySettings(_controller: Controller, request: RelaySe
 		}
 	}
 
+	if (request.computerIcon !== undefined && !isComputerIconChoice(request.computerIcon)) {
+		return {
+			...describeRelaySettings(readRelaySettingsGlobally()),
+			error: `computer_icon_unknown: expected auto, ${RELAY_COMPUTER_ICONS.join(", ")}`,
+		}
+	}
+
 	const patch: Parameters<typeof setRelaySettingsGlobally>[0] = {}
 	if (request.url !== undefined) {
 		patch.url = request.url
@@ -39,6 +55,12 @@ export async function setRelaySettings(_controller: Controller, request: RelaySe
 	}
 	if (request.autoUpdate !== undefined) {
 		patch.autoUpdate = request.autoUpdate
+	}
+	if (request.computerName !== undefined) {
+		patch.computerName = request.computerName
+	}
+	if (request.computerIcon !== undefined && isComputerIconChoice(request.computerIcon)) {
+		patch.computerIcon = request.computerIcon
 	}
 
 	const saved = setRelaySettingsGlobally(patch)

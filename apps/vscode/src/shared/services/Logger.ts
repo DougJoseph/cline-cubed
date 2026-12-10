@@ -66,6 +66,15 @@ export class Logger {
 		Logger.#output("WARN", message, undefined, args)
 	}
 
+	/**
+	 * Cline Cubed: a line for the record: who did what and when, where nothing went wrong. Never gated
+	 * by the debug switch, as `warn` and `error` are not, so the log can answer what happened on a
+	 * build with Debug logging off.
+	 */
+	static record(message: string, ...args: any[]) {
+		Logger.#output("NOTE", message, undefined, args)
+	}
+
 	static log(message: string, ...args: any[]) {
 		if (!Logger.debugEnabled) {
 			return

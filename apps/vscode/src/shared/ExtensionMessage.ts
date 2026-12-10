@@ -88,6 +88,10 @@ export interface RemoteControlSnapshot {
 	relayDisplaySource: string
 	/** What the relay's own self-check found, in plain words; empty when there is nothing to say. */
 	relayCheck: string
+	/** Notes kept until the person clears them: a wrong pair code, a device removed because nobody paired it by hand; empty for none. */
+	relayNotes: string
+	/** Whether a paired device may start a new chat in this window; it lists itself on the relay only then. */
+	newChatsAllowed: boolean
 }
 
 /** Cline Cubed: where the user installed their relay. The credential itself is never included — the
@@ -99,6 +103,14 @@ export interface RelaySettingsSnapshot {
 	pollIntervalMs: number
 	/** "Keep the relay up to date automatically". */
 	autoUpdate: boolean
+	/** "Name shown on Remote Control"; empty means the computer's own name. */
+	computerName: string
+	/** "auto", "laptop", "desktop" or "server". */
+	computerIcon: string
+	/** The computer's own name, shown greyed in the empty name box. */
+	computerNameDetected: string
+	/** What "auto" resolves to: laptop, desktop, server, vm or unknown. */
+	computerKindDetected: string
 	error: string
 }
 

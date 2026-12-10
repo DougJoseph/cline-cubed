@@ -404,4 +404,32 @@ describe("what a paired device is shown of a chat", () => {
 		controller.taskHistory.getClineMessages.mockRejectedValue(new Error("unreadable"))
 		expect((await view(controller))?.messages).toEqual([])
 	})
+	const name = (controller: ReturnType<typeof makeController>) =>
+		SdkController.prototype.getRemoteChatName.call(controller as never, "chat-1")
+
+	it("names a chat for the relay's list without reading its messages, as the view names it", async () => {
+		const controller = makeController()
+		expect(await name(controller)).toEqual({ title: (await view(controller))?.title, isActive: false })
+		controller.taskHistory.getClineMessages.mockClear()
+		await name(controller)
+		expect(controller.taskHistory.getClineMessages).not.toHaveBeenCalled()
+	})
+
+	it("names a chat by its stored name, and says when it is the chat open in this window", async () => {
+		const controller = makeController({ taskId: "chat-1", messages: [] })
+		controller.taskHistory.findStoredHistoryItem.mockResolvedValue({
+			id: "chat-1",
+			task: "first prompt",
+			title: "Renamed",
+			ts: 10,
+		})
+		expect(await name(controller)).toEqual({ title: "Renamed", isActive: true })
+		expect(controller.taskHistory.findHistoryItem).not.toHaveBeenCalled()
+	})
+
+	it("answers nothing for a chat that is nowhere", async () => {
+		const controller = makeController()
+		controller.taskHistory.findHistoryItem.mockResolvedValue(undefined)
+		expect(await name(controller)).toBeUndefined()
+	})
 })

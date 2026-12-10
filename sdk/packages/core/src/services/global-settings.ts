@@ -58,6 +58,14 @@ const GlobalPlanActModeSchema = z.enum(["plan", "act"]);
 
 export type GlobalPlanActMode = z.infer<typeof GlobalPlanActModeSchema>;
 
+/**
+ * LOCAL PATCH (2026-12-05): the icons a person can choose for their computer on Remote Control. "auto",
+ * the default, is never stored: the extension detects the kind of computer instead.
+ */
+export const RELAY_COMPUTER_ICONS = ["laptop", "desktop", "server"] as const;
+export type RelayComputerIcon = (typeof RELAY_COMPUTER_ICONS)[number];
+export type RelayComputerIconChoice = RelayComputerIcon | "auto";
+
 export const GlobalSettingsSchema = z
 	.object({
 		telemetryOptOut: z.boolean().default(false).catch(false),
@@ -75,6 +83,12 @@ export const GlobalSettingsSchema = z
 		relayUrl: z.string().optional().catch(undefined),
 		relayKey: z.string().optional().catch(undefined),
 		relayAutoUpdate: z.boolean().optional().catch(undefined),
+		// LOCAL PATCH (2026-12-05): the name and icon a computer is shown under on Remote Control.
+		relayComputerName: z.string().optional().catch(undefined),
+		relayComputerIcon: z
+			.enum(RELAY_COMPUTER_ICONS)
+			.optional()
+			.catch(undefined),
 		remoteSharedChats: GlobalSettingsStringListSchema.optional(),
 		relayPollIntervalMs: z
 			.number()
@@ -102,6 +116,8 @@ export const GlobalSettingsSchema = z
 			relayUrl?: string;
 			relayKey?: string;
 			relayAutoUpdate?: boolean;
+			relayComputerName?: string;
+			relayComputerIcon?: RelayComputerIcon;
 			remoteSharedChats?: string[];
 			relayPollIntervalMs?: number;
 		} = {
@@ -149,6 +165,12 @@ export const GlobalSettingsSchema = z
 		}
 		if (settings.relayAutoUpdate !== undefined) {
 			normalized.relayAutoUpdate = settings.relayAutoUpdate;
+		}
+		if (settings.relayComputerName?.trim()) {
+			normalized.relayComputerName = settings.relayComputerName.trim();
+		}
+		if (settings.relayComputerIcon) {
+			normalized.relayComputerIcon = settings.relayComputerIcon;
 		}
 		if (settings.remoteSharedChats?.length) {
 			normalized.remoteSharedChats = settings.remoteSharedChats;
@@ -355,6 +377,16 @@ export interface RelaySettings {
 	 * send the relay newer chat display code. On unless turned off.
 	 */
 	autoUpdate: boolean;
+	/**
+	 * LOCAL PATCH (2026-12-05): "Name shown on Remote Control", stored as `relayComputerName`. Empty
+	 * means the computer's own name, read each time, so the detected name is never stored here.
+	 */
+	computerName: string;
+	/**
+	 * LOCAL PATCH (2026-12-05): "Icon", stored as `relayComputerIcon` only when not "auto". "auto"
+	 * means the kind of computer detected from what it reports about itself.
+	 */
+	computerIcon: RelayComputerIconChoice;
 }
 
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 1500;
@@ -367,6 +399,8 @@ export function readRelaySettingsGlobally(): RelaySettings {
 		pollIntervalMs:
 			settings.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS,
 		autoUpdate: settings.relayAutoUpdate !== false,
+		computerName: settings.relayComputerName ?? "",
+		computerIcon: settings.relayComputerIcon ?? "auto",
 	};
 }
 
@@ -392,6 +426,14 @@ export function setRelaySettingsGlobally(
 			settings.autoUpdate !== undefined
 				? settings.autoUpdate
 				: current.relayAutoUpdate !== false,
+		computerName:
+			settings.computerName !== undefined
+				? settings.computerName.trim()
+				: (current.relayComputerName ?? ""),
+		computerIcon:
+			settings.computerIcon !== undefined
+				? settings.computerIcon
+				: (current.relayComputerIcon ?? "auto"),
 	};
 	writeGlobalSettings(
 		{
@@ -401,6 +443,10 @@ export function setRelaySettingsGlobally(
 			relayPollIntervalMs: next.pollIntervalMs,
 			// Stored only when turned off, so the default stays on for everyone who never touched it.
 			relayAutoUpdate: next.autoUpdate ? undefined : false,
+			// Stored only when set, so an empty name and "auto" keep following the computer itself.
+			relayComputerName: next.computerName || undefined,
+			relayComputerIcon:
+				next.computerIcon === "auto" ? undefined : next.computerIcon,
 		},
 		options,
 	);

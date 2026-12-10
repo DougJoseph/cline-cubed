@@ -10,6 +10,7 @@ import {
 	readCompactionStrategyGlobally,
 	readGlobalSettings,
 	readPlanActModeGlobally,
+	readRelaySettingsGlobally,
 	readToolAutoApproveGlobally,
 	readTuiThemeGlobally,
 	setAutoUpdateEnabledGlobally,
@@ -19,6 +20,7 @@ import {
 	setDisabledTools,
 	setModelToolEnabledGlobally,
 	setPlanActModeGlobally,
+	setRelaySettingsGlobally,
 	setTelemetryOptOutGlobally,
 	setToolAutoApproveGlobally,
 	setTuiThemeGlobally,
@@ -294,6 +296,49 @@ describe("global-settings", () => {
 				planActMode: "act",
 				telemetryOptOut: false,
 			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps the name and icon shown on Remote Control, empty and automatic until set", async () => {
+		const root = await mkdtemp(join(tmpdir(), "core-global-settings-"));
+		try {
+			const settingsPath = join(root, "global-settings.json");
+			process.env.CLINE_GLOBAL_SETTINGS_PATH = settingsPath;
+
+			expect(readRelaySettingsGlobally()).toMatchObject({
+				computerName: "",
+				computerIcon: "auto",
+			});
+			setRelaySettingsGlobally({ url: "https://example.com/relay" });
+			setRelaySettingsGlobally({ computerName: "  Studio Mac  " });
+			setRelaySettingsGlobally({ computerIcon: "server" });
+			expect(readRelaySettingsGlobally()).toMatchObject({
+				url: "https://example.com/relay",
+				computerName: "Studio Mac",
+				computerIcon: "server",
+			});
+			const stored = JSON.parse(await readFile(settingsPath, "utf8"));
+			expect(stored.relayComputerName).toBe("Studio Mac");
+			expect(stored.relayComputerIcon).toBe("server");
+
+			// Cleared and back to automatic: nothing is stored, so the computer's own name and icon apply.
+			setRelaySettingsGlobally({ computerName: " ", computerIcon: "auto" });
+			expect(readRelaySettingsGlobally()).toMatchObject({
+				computerName: "",
+				computerIcon: "auto",
+			});
+			const cleared = JSON.parse(await readFile(settingsPath, "utf8"));
+			expect(cleared.relayComputerName).toBeUndefined();
+			expect(cleared.relayComputerIcon).toBeUndefined();
+
+			// An icon the setting does not know reads as automatic.
+			await writeFile(
+				settingsPath,
+				JSON.stringify({ relayComputerIcon: "toaster" }),
+			);
+			expect(readRelaySettingsGlobally().computerIcon).toBe("auto");
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}

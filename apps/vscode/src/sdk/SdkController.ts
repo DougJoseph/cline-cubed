@@ -1795,6 +1795,25 @@ export class Controller {
 	}
 
 	/**
+	 * Cline Cubed: a shared chat's name, as `getRemoteChatView` gives it, and whether it is the chat open in
+	 * this window's chat view, without reading its messages. The relay's list of shared chats is built from
+	 * this for every shared chat, on each share, unshare and rename and every 5 seconds.
+	 */
+	async getRemoteChatName(sessionId: string): Promise<{ title: string; isActive: boolean } | undefined> {
+		const task = this.taskProxies.get(sessionId) ?? (this.task?.taskId === sessionId ? this.task : undefined)
+		// The name as stored, as in `getRemoteChatView`; the history item only when nothing is stored.
+		const stored = await this.taskHistory.findStoredHistoryItem(sessionId).catch(() => undefined)
+		const item = stored ? undefined : await this.taskHistory.findHistoryItem(sessionId).catch(() => undefined)
+		if (!task && !stored && !item) {
+			return undefined
+		}
+		return {
+			title: stored ? chatDisplayTitle(stored) : item ? chatDisplayTitle(item) : "",
+			isActive: this.task?.taskId === sessionId,
+		}
+	}
+
+	/**
 	 * Cline Cubed: a chat loaded nowhere, as its stored messages. The relay asks for a shared chat's
 	 * view every half second, so what was read is kept for `STORED_CHAT_VIEW_MS`; nothing in this window
 	 * writes a chat that is loaded nowhere. Only the few most recent are kept, so a long chat's messages

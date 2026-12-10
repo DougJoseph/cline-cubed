@@ -45,6 +45,10 @@ service RemoteControlService {
   rpc copyRelayKey(EmptyRequest) returns (RelayKeyCopyResult);
   // Cline Cubed: the relay notice popup was closed or acted on; it does not open again on this connection
   rpc dismissRelayNotice(EmptyRequest) returns (RemoteControlStatus);
+  // Whether a paired device may start a new chat in this window; kept per workspace folder
+  rpc setNewChatsAllowed(BooleanRequest) returns (RemoteControlStatus);
+  // Cline Cubed: the person cleared the popover's notes (a wrong pair code, a removed device)
+  rpc clearRelayNotes(EmptyRequest) returns (RemoteControlStatus);
 }
 
 message ChatShareToggleResult {
@@ -88,6 +92,10 @@ message RelaySettings {
   string error = 5; // Named validation failure; empty when the settings are usable
   bool auto_update = 6; // "Keep the relay up to date automatically": send the relay newer chat display code
   string note = 7; // What the address answered when these settings were saved, in plain words; empty when nothing was asked
+  string computer_name = 8; // "Name shown on Remote Control"; empty means the computer's own name
+  string computer_icon = 9; // "auto", "laptop", "desktop" or "server"
+  string computer_name_detected = 10; // The computer's own name, shown greyed in the empty name box
+  string computer_kind_detected = 11; // What "auto" resolves to: laptop, desktop, server, vm or unknown
 }
 
 message RelaySettingsRequest {
@@ -95,6 +103,8 @@ message RelaySettingsRequest {
   optional string key = 2;
   optional int32 poll_interval_ms = 3;
   optional bool auto_update = 4;
+  optional string computer_name = 5; // Empty clears it, so the computer's own name is shown
+  optional string computer_icon = 6; // "auto", "laptop", "desktop" or "server"
 }
 
 // What copying the relay key answered. The key itself is never part of this: it is written to the
@@ -138,4 +148,6 @@ message RemoteControlStatus {
   string relay_display_version = 15; // The version of the chat display code the relay serves; empty until known
   string relay_display_source = 16; // sent (auto-updated by Cline Cubed) | built-in (from the installed base); empty until known
   string relay_check = 17; // What the relay's own check found after a failure or a reported problem, in plain words; empty when none
+  bool new_chats_allowed = 18; // Whether a paired device may start a new chat in this window: it lists itself on the relay only then
+  string relay_notes = 19; // Notes kept until the person clears them: a wrong pair code sent to the relay, a device removed because nobody paired it by hand; empty for none
 }

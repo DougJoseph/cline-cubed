@@ -91,6 +91,9 @@ const buildEnvVars = {
 	// Always inline these values so ordinary builds cannot be mislabeled by a
 	// user's runtime environment. Only the combined rollout workflow sets them.
 	"process.env.CLINE_ROLLOUT_VARIANT": JSON.stringify(process.env.CLINE_ROLLOUT_VARIANT || ""),
+	// Cline Cubed: when this build was made, in seconds. Its chat display code's label carries it, so of two
+	// builds the relay keeps the newer one's code (`compareDisplayLabels` in `relayClient.ts`).
+	"process.env.CLINE_CUBED_BUILD_TIME": JSON.stringify(String(Math.floor(Date.now() / 1000))),
 }
 
 if (production) {

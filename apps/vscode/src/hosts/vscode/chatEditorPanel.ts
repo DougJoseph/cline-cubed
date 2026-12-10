@@ -208,6 +208,46 @@ export function openChatInEditorPanel(
 }
 
 /**
+ * Cline Cubed: a new, empty chat tab for a new chat a paired device asked for from Remote Control. It
+ * opens as any new chat does: in front, with focus, as the chat being worked in. It never takes the
+ * unbound "New chat" slot, so a chat opened in VS Code meanwhile cannot land in it; the caller keeps the
+ * panel and binds it once the chat's first message starts a session.
+ */
+export function openChatPanelForPairedDevice(
+	context: { extensionUri: vscode.Uri },
+	provider: VscodeWebviewProvider,
+): vscode.WebviewPanel {
+	return createChatPanel(context, provider)
+}
+
+/** Cline Cubed: whether a chat tab is still open, and the session it shows, if any. */
+export function chatPanelState(panel: vscode.WebviewPanel): { open: boolean; sessionId?: string } {
+	return { open: liveChatPanels.has(panel), sessionId: panelTaskIds.get(panel) }
+}
+
+/**
+ * Cline Cubed: binds a tab opened on the home to the session its first message just started, by the path
+ * a reused empty tab takes in `openChatInEditorPanel`: the tab's bookkeeping and label, the surface's
+ * binding, and the message that tells its webview which chat it now holds. False when the tab was closed.
+ */
+export function bindChatPanelToStartedSession(
+	provider: VscodeWebviewProvider,
+	panel: vscode.WebviewPanel,
+	sessionId: string,
+): boolean {
+	if (!liveChatPanels.has(panel)) {
+		return false
+	}
+	bindChatPanelToTask(panel, provider, sessionId)
+	const surfaceId = panelSurfaceIds.get(panel)
+	if (surfaceId) {
+		bindChatSurfaceToSession(surfaceId, sessionId)
+	}
+	void panel.webview.postMessage({ type: "bindTaskToSurface", sessionId })
+	return true
+}
+
+/**
  * Everything that makes a WebviewPanel a live chat surface: the surface id, registry entry,
  * eviction notifier, HTML (with the binding baked in), the gRPC/message listener, the title
  * listener, the honest-close dispose handler, and the focus re-assert. ONE implementation,

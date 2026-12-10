@@ -11,9 +11,13 @@ import {
 import { splitConsentSuggestion } from "@shared/consentSuggestion"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { RemoteControlStatus } from "@shared/proto/cline/remote_control"
+import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
+import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
+import { computerShown, detectedComputer } from "../../relay/computerIdentity"
 import {
+	NEW_CHAT_ID,
 	type RelayDevice,
 	type RelayEvent,
 	RelayLink,
@@ -23,7 +27,12 @@ import {
 	relayRequestLimit,
 	UPLOAD_ONCE as UPLOAD_NEW_BASE,
 	validateRelayUrl,
+	versionOf,
 } from "../../relay/relayClient"
+
+/** The choices offered when an older build has replaced this build's chat display code on the relay. */
+const PUT_DISPLAY_BACK = "Put it back"
+const LEAVE_DISPLAY = "Leave it"
 
 /** What each relay notice is about, as its popup names it (after "Cline Cubed - Remote Control Relay - "). */
 const RELAY_NOTICE_TITLES: Record<Exclude<RelayNoticeKind, "">, string> = {
@@ -31,6 +40,7 @@ const RELAY_NOTICE_TITLES: Record<Exclude<RelayNoticeKind, "">, string> = {
 	behind: "Behind, automatic updates off",
 	"update-failed": "Automatic update failed",
 	"newer-base": "New index.php available",
+	"newer-display": "Newer display code on the relay",
 }
 
 /** The parts of the relay link's status the webview shows (see `status()`); never its poll timing. */
@@ -45,6 +55,7 @@ function shownRelayKey(status: RelayLinkStatus): string {
 		status.displayVersion,
 		status.displaySource,
 		status.checkFinding,
+		status.notes,
 	])
 }
 
@@ -106,6 +117,20 @@ const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp
 
 const IMAGE_ID = /^[a-f0-9]{32}$/
 
+/** What a new chat asked for from the page is called until its first message gives it a name. */
+const NEW_CHAT_NAME = "New chat"
+
+/**
+ * How long a new chat's place on the relay is kept after its first message started the chat, so a page
+ * still on it, or reloaded onto it, is told where the chat now is.
+ */
+const NEW_CHAT_KEEP_MS = 120_000
+/**
+ * How long a new chat's place on the relay waits for its first message. A chat asked for and never written
+ * in gives up its place then; its tab in VS Code stays, as an empty "New chat" would.
+ */
+const NEW_CHAT_WAIT_MS = 3_600_000
+
 /** An image the page sent ahead of its message is kept this long for the message to name it: the hour the relay keeps events. */
 const IMAGE_KEEP_MS = 3_600_000
 
@@ -125,6 +150,11 @@ export type RemoteChatAccess = {
 		  }
 		| undefined
 	>
+	/**
+	 * The chat's name and whether it is the chat open in this window's chat view, without its messages:
+	 * the relay's list of shared chats needs only these, and reads them for every shared chat.
+	 */
+	name(chatId: string): Promise<{ title: string; isActive: boolean } | undefined>
 	/** The context window of the model in use, and the size at which automatic compaction fires. */
 	contextLimits(): Promise<{ window: number; compactAt: number }>
 	/** The total cost recorded across the chat history. */
@@ -151,6 +181,17 @@ export type RemoteChatAccess = {
 	consentSuggestionEnabled(): Promise<boolean>
 	/** The image limits in Settings, in bytes, which the page shrinks its images to fit. */
 	imageLimits(): Promise<{ maxTotalBytes: number; maxImageEncodedBytes: number; maxImageDecodedBytes: number }>
+	/** This window's workspace folder, which its record in the relay's `windows` store names. */
+	folder?(): string
+	/** Opens a new, empty chat tab in front, as any new chat, kept under the request's id. */
+	openNewChat?(chatId: string): Promise<void>
+	/**
+	 * Starts the chat in that tab with its first message, as the tab's own Send button starts one, and
+	 * answers the chat's session id; or why it could not, finishing "Your message was not sent: …".
+	 */
+	startNewChat?(chatId: string, text: string, images: string[]): Promise<{ sessionId?: string; refusal?: string }>
+	/** The new chat's tab is no longer kept under the request's id. */
+	forgetNewChat?(chatId: string): void
 }
 
 /**
@@ -317,10 +358,29 @@ export class RemoteControlManager {
 	private readonly lockWaitMs: number
 	private readonly lockRetryMs: number
 	private relay?: RelayLink
+	/** Whether to put this build's chat display code back over an older build's; asks in VS Code unless set. */
+	private askToPutDisplayBack: (message: string) => Promise<boolean> = async (message) => {
+		const { selectedOption } = await HostProvider.window.showMessage({
+			type: ShowMessageType.WARNING,
+			message,
+			options: { items: [PUT_DISPLAY_BACK, LEAVE_DISPLAY] },
+		})
+		return selectedOption === PUT_DISPLAY_BACK
+	}
+	/** The older display labels the person chose to leave on the relay; not asked about again. */
+	private displaysLeft = new Set<string>()
+	private askingAboutDisplay = false
+	/**
+	 * Counts each start and stop of the relay link. Opening a link waits for the computer's detection, so a
+	 * start that a later start or stop overtook while it waited opens nothing.
+	 */
+	private relayGeneration = 0
 	private relayStatus?: RelayLinkStatus
 	private statusListener?: () => void
 	private chatAccess?: RemoteChatAccess
 	private windowId?: string
+	/** This window's stored choice to let a paired device start new chats in it; allowed when nothing is stored. */
+	private newChatsAllowedStore?: { get: () => boolean | undefined; set: (allowed: boolean) => void }
 	/** Where the relay keeps its data on the server, read once the link connects. */
 	private relayDataDir = ""
 	/**
@@ -354,14 +414,33 @@ export class RemoteControlManager {
 	 */
 	private syncLabels = new Map<string, Map<string, string>>()
 
+	/** The last failure logged for each kind of read, and when, so a read that keeps failing is not logged on every poll. */
+	private readFailures = new Map<string, { message: string; at: number }>()
+
+	/**
+	 * A catch for a read that is allowed to fail: it logs the error, and the read answers nothing. The
+	 * same failure of the same read is logged again only after a minute.
+	 */
+	private readFailed(what: string): (error: unknown) => undefined {
+		return (error) => {
+			const message = error instanceof Error ? error.message : String(error)
+			const last = this.readFailures.get(what)
+			if (!last || last.message !== message || Date.now() - last.at >= 60_000) {
+				this.readFailures.set(what, { message, at: Date.now() })
+				Logger.warn(`Remote control could not read ${what}: ${message}`)
+			}
+			return undefined
+		}
+	}
+
 	/** Model limits and the all-chats cost change rarely; they are read at most every 30 seconds. */
 	private shared: { at: number; limits?: { window: number; compactAt: number }; allCost?: number } = { at: 0 }
 
 	private async sharedFigures(): Promise<{ limits?: { window: number; compactAt: number }; allCost?: number }> {
 		if (this.chatAccess && Date.now() - this.shared.at > 30_000) {
 			const [limits, allCost] = await Promise.all([
-				this.chatAccess.contextLimits().catch(() => undefined),
-				this.chatAccess.allChatsCost().catch(() => undefined),
+				this.chatAccess.contextLimits().catch(this.readFailed("the model limits")),
+				this.chatAccess.allChatsCost().catch(this.readFailed("the all-chats cost")),
 			])
 			this.shared = { at: Date.now(), limits, allCost }
 		}
@@ -371,7 +450,7 @@ export class RemoteControlManager {
 	/** What the page shows about a chat beyond its messages: context, usage and running commands. */
 	private async meta(view: NonNullable<Awaited<ReturnType<RemoteChatAccess["view"]>>>, suggestion: string) {
 		const figures = await this.sharedFigures()
-		const images = await this.chatAccess?.imageLimits().catch(() => undefined)
+		const images = await this.chatAccess?.imageLimits().catch(this.readFailed("the image limits"))
 		// The most the relay's server takes in one request, where the relay can report its server.
 		const relayRequestBytes = relayRequestLimit(this.relay?.server() ?? null)
 		return {
@@ -412,6 +491,27 @@ export class RemoteControlManager {
 		this.windowId = id
 	}
 
+	/** The extension hands over where this window keeps "Let your phone start new chats here". */
+	setNewChatsAllowedStore(store: { get: () => boolean | undefined; set: (allowed: boolean) => void }): void {
+		this.newChatsAllowedStore = store
+	}
+
+	/** Whether a paired device may start a new chat in this window: true unless the window's choice says not. */
+	private newChatsAllowed(): boolean {
+		return this.newChatsAllowedStore?.get() !== false
+	}
+
+	/**
+	 * Lets a paired device start new chats in this window, or stops it. Stopping removes the window from the
+	 * relay's list at once; a request already made for it is ignored.
+	 */
+	async setNewChatsAllowed(allowed: boolean): Promise<RemoteControlStatus> {
+		this.newChatsAllowedStore?.set(allowed)
+		this.relay?.setNewChatsAllowed(allowed)
+		this.emit()
+		return this.status()
+	}
+
 	/** The extension wires this once the controller exists. */
 	setChatAccess(access: RemoteChatAccess): void {
 		this.chatAccess = access
@@ -446,6 +546,8 @@ export class RemoteControlManager {
 			relayDisplayVersion: this.relayStatus?.displayVersion ?? "",
 			relayDisplaySource: this.relayStatus?.displaySource ?? "",
 			relayCheck: this.relayStatus?.checkFinding ?? "",
+			relayNotes: this.relayStatus?.notes ?? "",
+			newChatsAllowed: this.newChatsAllowed(),
 		}
 	}
 
@@ -527,7 +629,11 @@ export class RemoteControlManager {
 			}
 			if (!this.enabled && ensured.server) {
 				// Turned off as the lock came free: the Hub just started is closed again.
-				await ensured.server.close().catch(() => {})
+				await ensured.server.close().catch((error) => {
+					Logger.warn(
+						`Remote control could not close the hub it opened: ${error instanceof Error ? error.message : String(error)}`,
+					)
+				})
 				this.state = "disconnected"
 				this.error = ""
 				return this.status()
@@ -654,8 +760,16 @@ export class RemoteControlManager {
 				displayVersion: "",
 				displaySource: "",
 				checkFinding: "",
+				notes: "",
 			}
 			this.emit()
+			return
+		}
+		// The name and icon this computer is shown under on the Remote Control page: the ones set in the
+		// relay settings, or else what the computer reports about itself (detected once, then kept).
+		const generation = ++this.relayGeneration
+		const computer = computerShown(settings, await detectedComputer())
+		if (generation !== this.relayGeneration) {
 			return
 		}
 		const link = new RelayLink({
@@ -665,6 +779,10 @@ export class RemoteControlManager {
 			autoUpdate: settings.autoUpdate,
 			pollIntervalMs: settings.pollIntervalMs,
 			windowId: this.windowId,
+			computer,
+			folder: this.chatAccess?.folder?.() ?? "",
+			newChatsAllowed: this.newChatsAllowed(),
+			onNewChatRequest: (requestId, from) => this.queueNewChat(requestId, from),
 			onChatEvent: (chatId, event) => this.queueInbound(chatId, event),
 			onChatGap: (chatId) => this.forgetSent(chatId),
 			onStatus: (status) => {
@@ -714,6 +832,13 @@ export class RemoteControlManager {
 		this.emit()
 	}
 
+	/** The person cleared the popover's notes (a wrong pair code, a removed device); they go until something new happens. */
+	clearRelayNotes(): RemoteControlStatus {
+		this.relay?.clearNotes()
+		this.emit()
+		return this.status()
+	}
+
 	/** The popup was closed or acted on: it does not open again on this connection. */
 	dismissRelayNotice(): RemoteControlStatus {
 		this.relayNoticePopupTitle = ""
@@ -722,6 +847,7 @@ export class RemoteControlManager {
 	}
 
 	private stopRelay(): void {
+		this.relayGeneration++
 		this.stopPump()
 		// The record of what was sent goes with the link, and each chat's stamp with it: the next link
 		// tells every shared chat's queue a new one.
@@ -737,14 +863,192 @@ export class RemoteControlManager {
 	private async sharedChatList(): Promise<RelaySharedChat[]> {
 		const list: RelaySharedChat[] = []
 		for (const chatId of readRemoteSharedChatsGlobally()) {
-			const view = await this.chatAccess?.view(chatId).catch(() => undefined)
+			// The name alone: reading every shared chat's messages here took about 100 ms a chat, and this
+			// runs on every share, unshare and rename, and every 5 seconds.
+			const named = await this.chatAccess?.name(chatId).catch(this.readFailed("a chat's name"))
 			// A chat open in this window's chat view belongs to this window: only this window's link polls it.
-			if (view?.isActive) {
+			if (named?.isActive) {
 				await this.relay?.claimChat(chatId)
 			}
-			list.push({ id: chatId, name: view?.title || "Untitled chat" })
+			list.push({ id: chatId, name: named?.title || "Untitled chat" })
+		}
+		// The new chats asked for from the page, under their requests' ids, until their places are dropped.
+		for (const chatId of this.newChats.keys()) {
+			await this.relay?.claimChat(chatId)
+			list.push({ id: chatId, name: NEW_CHAT_NAME })
 		}
 		return list
+	}
+
+	/**
+	 * New chats asked for from the page, by request id: kept from the moment the window opens the chat's
+	 * empty tab, through its first message (`startedAs`, the session that message started), until its
+	 * place on the relay is dropped.
+	 */
+	private newChats = new Map<string, { startedAs?: string; dropTimer?: NodeJS.Timeout }>()
+
+	private queueNewChat(requestId: string, from: string): void {
+		if (from && this.relay?.deviceHeld(from)) {
+			Logger.warn(`Remote control left the new chat request ${requestId} untaken: device ${from} has not shown its key`)
+			return
+		}
+		this.inbound = this.inbound
+			.then(() => this.openNewChat(requestId, from))
+			.catch((error) => {
+				Logger.error(`Remote control could not open the new chat asked for (${requestId}): ${String(error)}`)
+			})
+	}
+
+	/**
+	 * A new chat asked for from the page: an empty tab opened in front in this window, and a
+	 * place on the relay under the request's id, marked as waiting for its first message, which the page
+	 * opens. A request already taken, or of the wrong form, is ignored.
+	 */
+	private async openNewChat(requestId: string, from: string): Promise<void> {
+		if (
+			!this.newChatsAllowed() ||
+			!NEW_CHAT_ID.test(requestId) ||
+			this.newChats.has(requestId) ||
+			!this.chatAccess?.openNewChat ||
+			!this.relay
+		) {
+			return
+		}
+		Logger.record(`Remote control: new chat ${requestId} asked for by ${await this.senderLabel(from)}`)
+		await this.chatAccess.openNewChat(requestId)
+		const dropTimer = setTimeout(() => void this.dropNewChat(requestId), NEW_CHAT_WAIT_MS)
+		dropTimer.unref?.()
+		this.newChats.set(requestId, { dropTimer })
+		await this.relay.setChatPending(requestId, true)
+		await this.relay.setSharedChats(await this.sharedChatList())
+	}
+
+	/** Drops a new chat's place on the relay and the tab kept for it; the tab itself stays as it is. */
+	private async dropNewChat(chatId: string): Promise<void> {
+		const entry = this.newChats.get(chatId)
+		if (!entry) {
+			return
+		}
+		if (entry.dropTimer) {
+			clearTimeout(entry.dropTimer)
+		}
+		this.newChats.delete(chatId)
+		this.chatAccess?.forgetNewChat?.(chatId)
+		this.images.forEach((kept, imageId) => {
+			if (kept.chatId === chatId) {
+				this.images.delete(imageId)
+			}
+		})
+		await this.relay?.setSharedChats(await this.sharedChatList())
+	}
+
+	/**
+	 * What a page sends a new chat before its first message. Asked for whole, it is sent an empty chat with
+	 * the composer's limits; its images are kept; its first message starts the chat in the tab, shares that
+	 * chat, and tells the page to move to it. Once started, anything the page sends here is answered with
+	 * where the chat now is. A choice of auto-approve applies to every chat, as from any chat.
+	 */
+	private async handleNewChatEvent(chatId: string, event: RelayEvent): Promise<void> {
+		const entry = this.newChats.get(chatId)
+		const relay = this.relay
+		if (!entry || !relay || !this.chatAccess) {
+			return
+		}
+		const payload = (event.payload ?? {}) as {
+			text?: unknown
+			imageIds?: unknown
+			imageId?: unknown
+			mime?: unknown
+			data?: unknown
+			requestId?: unknown
+			action?: unknown
+			enabled?: unknown
+		}
+		const moved = (to: string) => relay.post(chatId, [{ kind: "moved", payload: { to }, sentAt: Date.now() }])
+		if (event.kind === "image") {
+			this.keepImage(chatId, payload.imageId, payload.mime, payload.data)
+			return
+		}
+		if (entry.startedAs) {
+			await moved(entry.startedAs)
+			return
+		}
+		if (event.kind === "sync") {
+			const requestId = typeof payload.requestId === "string" && REQUEST_ID.test(payload.requestId) ? payload.requestId : ""
+			const to = typeof event.from === "string" && event.from && requestId ? { to: event.from } : {}
+			const autoApprove = await this.chatAccess.getAutoApprove().catch(this.readFailed("the auto-approve settings"))
+			const meta = await this.meta(
+				{
+					messages: [],
+					working: false,
+					title: NEW_CHAT_NAME,
+					workspace: this.chatAccess.folder?.() ?? "",
+					contextUsed: 0,
+					usage: { tokensIn: 0, tokensOut: 0, cacheWrites: 0, cacheReads: 0, cost: 0 },
+					running: false,
+					isActive: false,
+				},
+				"",
+			)
+			await relay.post(chatId, [
+				{
+					kind: "snapshot",
+					payload: {
+						messages: [],
+						working: false,
+						autoApprove,
+						title: NEW_CHAT_NAME,
+						workspace: this.chatAccess.folder?.() ?? "",
+						meta,
+						stamp: this.stampFor(chatId),
+						label: relay.currentDisplayLabel,
+						...(requestId ? { more: false, for: requestId } : {}),
+					},
+					sentAt: Date.now(),
+					...to,
+				},
+			])
+			return
+		}
+		if (event.kind === "autoApprove" && typeof payload.action === "string" && typeof payload.enabled === "boolean") {
+			await this.chatAccess.setAutoApprove(payload.action, payload.enabled)
+			return
+		}
+		if (event.kind === "stopSharing") {
+			await this.dropNewChat(chatId)
+			return
+		}
+		if (event.kind !== "message" || !this.chatAccess.startNewChat) {
+			return
+		}
+		const text = typeof payload.text === "string" ? payload.text : ""
+		const imageIds = Array.isArray(payload.imageIds) ? payload.imageIds : []
+		if (!text.trim() && imageIds.length === 0) {
+			return
+		}
+		Logger.record(`Remote control: the first message of new chat ${chatId} from ${await this.senderLabel(event.from)}`)
+		const images = await this.takeImages(chatId, imageIds)
+		if (!images) {
+			return
+		}
+		const started = await this.chatAccess.startNewChat(chatId, text, images)
+		if (!started.sessionId) {
+			const reason = started.refusal || "VS Code could not start the chat."
+			Logger.warn(`Remote control did not start the new chat ${chatId}: ${reason}`)
+			await relay.post(chatId, [
+				{ kind: "notice", payload: { text: `Your message was not sent: ${reason}` }, sentAt: Date.now() },
+			])
+			return
+		}
+		entry.startedAs = started.sessionId
+		if (entry.dropTimer) {
+			clearTimeout(entry.dropTimer)
+		}
+		await relay.setChatPending(chatId, false)
+		await this.setChatShared(started.sessionId, true)
+		await moved(started.sessionId)
+		entry.dropTimer = setTimeout(() => void this.dropNewChat(chatId), NEW_CHAT_KEEP_MS)
+		entry.dropTimer.unref?.()
 	}
 
 	/**
@@ -860,6 +1164,12 @@ export class RemoteControlManager {
 		return this.deviceNames.get(deviceId) ?? ""
 	}
 
+	/** How the log names the device an event came from. */
+	private async senderLabel(deviceId: unknown): Promise<string> {
+		const name = typeof deviceId === "string" && deviceId ? await this.deviceName(deviceId) : ""
+		return name ? `the device "${name}"` : "a device with no name"
+	}
+
 	async removeDevice(deviceId: string): Promise<RelayDevice[]> {
 		const relay = this.requireRelay()
 		await relay.removeDevice(deviceId)
@@ -890,7 +1200,7 @@ export class RemoteControlManager {
 			await relay.replaceKey((key) => {
 				setRelaySettingsGlobally({ key })
 			})
-			Logger.info("Relay key replaced; the earlier key no longer works")
+			Logger.record("Relay key replaced; the earlier key no longer works")
 		} finally {
 			await this.applyRelaySettings()
 		}
@@ -959,11 +1269,13 @@ export class RemoteControlManager {
 					}
 				}
 			}
-			const autoApprove = this.sent.size ? await this.chatAccess.getAutoApprove().catch(() => undefined) : undefined
+			const autoApprove = this.sent.size
+				? await this.chatAccess.getAutoApprove().catch(this.readFailed("the auto-approve settings"))
+				: undefined
 			const autoKey = JSON.stringify(autoApprove ?? {})
 			for (const [chatId, last] of this.sent) {
 				const stamp = this.stampFor(chatId)
-				const view = await this.chatAccess.view(chatId).catch(() => undefined)
+				const view = await this.chatAccess.view(chatId).catch(this.readFailed("a chat's messages"))
 				if (!view) {
 					continue
 				}
@@ -1068,14 +1380,14 @@ export class RemoteControlManager {
 	 * older code names no request and gets the latest 300, as before.
 	 */
 	private async sendSnapshot(chatId: string, request?: WholeRequest): Promise<void> {
-		const view = await this.chatAccess?.view(chatId).catch(() => undefined)
+		const view = await this.chatAccess?.view(chatId).catch(this.readFailed("a chat's messages"))
 		if (!view || !this.relay) {
 			return
 		}
 		const page = await this.forPage(view.messages)
 		const all = messagesForPage(page.messages).map(toRemoteMessage)
 		const tracked = all.slice(-SNAPSHOT_MESSAGE_LIMIT)
-		const autoApprove = await this.chatAccess?.getAutoApprove().catch(() => undefined)
+		const autoApprove = await this.chatAccess?.getAutoApprove().catch(this.readFailed("the auto-approve settings"))
 		const meta = await this.meta(view, page.suggestion)
 		this.sent.set(chatId, {
 			signatures: new Map(tracked.map((message) => [message.ts, signature(message)])),
@@ -1170,7 +1482,7 @@ export class RemoteControlManager {
 	 * and the page then asks for the chat whole.
 	 */
 	private async sendEarlier(chatId: string, before: number, requestId: string, to: string): Promise<void> {
-		const view = await this.chatAccess?.view(chatId).catch(() => undefined)
+		const view = await this.chatAccess?.view(chatId).catch(this.readFailed("a chat's messages"))
 		if (!view || !this.relay) {
 			return
 		}
@@ -1185,7 +1497,54 @@ export class RemoteControlManager {
 		await this.relay.post(chatId, [{ kind: "earlier", payload, sentAt: Date.now(), ...(to ? { to } : {}) }])
 	}
 
+	/** Sets how the manager asks whether to put this build's chat display code back (tests). */
+	setDisplayDowngradeAsker(ask: (message: string) => Promise<boolean>): void {
+		this.askToPutDisplayBack = ask
+	}
+
+	/**
+	 * A page reported the label of the code it runs. When the relay holds code older than this build's,
+	 * which a computer on a build from before the relay kept the newest code can send, the person is asked
+	 * once whether to put this build's code back.
+	 */
+	private async noticeDisplayDowngrade(event: RelayEvent): Promise<void> {
+		const payload = event.payload as { label?: unknown } | undefined
+		const relay = this.relay
+		if (!relay || typeof payload?.label !== "string" || this.askingAboutDisplay) {
+			return
+		}
+		this.askingAboutDisplay = true
+		try {
+			const held = await relay.olderDisplayOnRelay(payload.label)
+			if (!held || this.displaysLeft.has(held)) {
+				return
+			}
+			const put = await this.askToPutDisplayBack(
+				`An older Cline Cubed (v${versionOf(held)}) on another computer replaced the relay's chat display code. Put this computer's newer code back?`,
+			)
+			if (put) {
+				await relay.putDisplayBack()
+			} else {
+				this.displaysLeft.add(held)
+			}
+		} catch (error) {
+			Logger.warn(`Remote control could not check the relay's chat display code: ${String(error)}`)
+		} finally {
+			this.askingAboutDisplay = false
+		}
+	}
+
 	private queueInbound(chatId: string, event: RelayEvent): void {
+		// A device that paired itself and has not yet shown its key: nothing it sends is applied.
+		if (typeof event.from === "string" && event.from && this.relay?.deviceHeld(event.from)) {
+			Logger.warn(
+				`Remote control left a ${event.kind} event for chat ${chatId} unapplied: device ${event.from} has not shown its key`,
+			)
+			return
+		}
+		if (event.kind === "sync") {
+			void this.noticeDisplayDowngrade(event)
+		}
 		this.inbound = this.inbound
 			.then(() => this.handleInbound(chatId, event))
 			.catch((error) => {
@@ -1194,6 +1553,10 @@ export class RemoteControlManager {
 	}
 
 	private async handleInbound(chatId: string, event: RelayEvent): Promise<void> {
+		if (this.newChats.has(chatId)) {
+			await this.handleNewChatEvent(chatId, event)
+			return
+		}
 		if (!readRemoteSharedChatsGlobally().includes(chatId) || !this.chatAccess) {
 			return
 		}
@@ -1247,6 +1610,7 @@ export class RemoteControlManager {
 				const text = typeof payload.text === "string" ? payload.text : ""
 				const imageIds = Array.isArray(payload.imageIds) ? payload.imageIds : []
 				if (text.trim() || imageIds.length > 0) {
+					Logger.record(`Remote control: a message for chat ${chatId} from ${await this.senderLabel(event.from)}`)
 					// Sent whole or not at all: a message missing one of its images is not sent half-done.
 					const images = await this.takeImages(chatId, imageIds)
 					if (images) {
@@ -1257,6 +1621,9 @@ export class RemoteControlManager {
 			} else if (event.kind === "decision" && typeof payload.ts === "number") {
 				// Applied only while that exact request is still the one waiting, so a late tap on a page
 				// cannot approve the request that came after it.
+				Logger.record(
+					`Remote control: ${payload.approve === true ? "an Approve" : "a Deny"} for chat ${chatId} from ${await this.senderLabel(event.from)}`,
+				)
 				Logger.debug(
 					`Remote control received a ${payload.approve === true ? "Approve" : "Deny"} for chat ${chatId}, message ${payload.ts}`,
 				)

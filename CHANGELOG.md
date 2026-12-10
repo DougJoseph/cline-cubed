@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.1.37]
+
+### Fixed
+
+- **The settings file is readable only by you.** In stock Cline, the settings file was saved readable
+  by other accounts on the same computer, and in Cline Cubed it holds the Remote Control relay key. It
+  is now saved readable only by your own account, and an existing file is made readable only by you
+  the first time it is saved after the update.
+
 ## [4.1.36]
 
 ### Added

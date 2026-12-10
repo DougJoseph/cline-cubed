@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ITelemetryService } from "@cline/shared";
@@ -167,6 +174,28 @@ describe("global-settings", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"writes the settings file readable only by its owner",
+		async () => {
+			const root = await mkdtemp(join(tmpdir(), "core-global-settings-"));
+			try {
+				const settingsPath = join(root, "global-settings.json");
+				process.env.CLINE_GLOBAL_SETTINGS_PATH = settingsPath;
+
+				// A new file.
+				writeGlobalSettings({ telemetryOptOut: false });
+				expect((await stat(settingsPath)).mode & 0o777).toBe(0o600);
+
+				// An existing file that other accounts can read.
+				await chmod(settingsPath, 0o644);
+				writeGlobalSettings({ telemetryOptOut: false });
+				expect((await stat(settingsPath)).mode & 0o777).toBe(0o600);
+			} finally {
+				await rm(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("stores provider-executed tool preferences in the scalable tools map", async () => {
 		const root = await mkdtemp(join(tmpdir(), "core-global-settings-"));

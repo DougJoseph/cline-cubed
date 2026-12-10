@@ -1,4 +1,10 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import {
 	type AgentConfig,
@@ -270,7 +276,13 @@ export function writeGlobalSettings(
 	if (!previous.telemetryOptOut && normalized.telemetryOptOut) {
 		captureTelemetryOptOut(options.telemetry);
 	}
-	writeFileSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+	// LOCAL PATCH (2026-12-10): the file holds the Remote Control relay key, so it is
+	// written readable only by its owner, and an existing file is made so on every write.
+	writeFileSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`, {
+		encoding: "utf8",
+		mode: 0o600,
+	});
+	chmodSync(filePath, 0o600);
 	invalidateSettingsCache();
 }
 

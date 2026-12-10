@@ -316,6 +316,11 @@ and asking for a new code closes the unused place of an earlier one. Any other d
 within a minute, nothing it sends is acted on, and the Remote Control UX notes the removal. Five
 wrong pair codes lock pairing from that address for an hour.
 
+**The settings file is readable only by you.** In stock Cline, the settings file was saved readable
+by other accounts on the same computer, and in Cline Cubed it holds the Remote Control relay key. It
+is now saved readable only by your own account, and an existing file is made readable only by you
+the first time it is saved after the update.
+
 **Replace the relay key**, under Relay settings, gives the relay a new key. The old key keeps working
 until the new one is confirmed, so a failed step never locks you out.
 

@@ -7,15 +7,8 @@ import { ExtensionRegistryInfo } from "@/registry"
 
 const { store, hub, relay } = vi.hoisted(() => ({
 	store: { enabled: false, shared: [] as string[] },
-	hub: {
-		mode: "ok" as "ok" | "throw" | "empty",
-		starts: 0,
-		closes: 0,
-		lockedFor: 0,
-		startDelayMs: 0,
-		closeFails: false,
-		onShutdown: undefined as undefined | (() => void | Promise<void>),
-	},
+	// Remote Control starts no hub: any call to start one is counted, and every test expects none.
+	hub: { starts: 0 },
 	relay: { url: "", key: "", pollIntervalMs: 1500, computerName: "", computerIcon: "auto" },
 }))
 
@@ -36,44 +29,9 @@ vi.mock("@cline/core", () => ({
 	resolveCompactionTriggerTokens: ({ contextWindow }: { contextWindow?: number }) =>
 		contextWindow ? contextWindow * 0.81 : undefined,
 	createLocalHubScheduleRuntimeHandlers: () => ({}),
-	ensureHubServer: async (options?: { onShutdownRequested?: () => void | Promise<void> }) => {
+	ensureHubServer: async () => {
 		hub.starts++
-		hub.onShutdown = options?.onShutdownRequested
-		if (hub.startDelayMs > 0) {
-			await new Promise((resolve) => setTimeout(resolve, hub.startDelayMs))
-		}
-		// Another Hub still holds the lock for this many more starts, as the SDK refuses it.
-		if (hub.lockedFor > 0) {
-			hub.lockedFor--
-			const error = new Error(
-				"Hub instance lock is held by a live Hub: /tmp/production.json.instance.lock. Connect to the running Hub or diagnose it; never replace it.",
-			)
-			error.name = "HubLockHeldError"
-			throw error
-		}
-		if (hub.mode === "throw") {
-			throw new Error("EADDRINUSE: address already in use 127.0.0.1:25443")
-		}
-		if (hub.mode === "empty") {
-			return { url: "ws://127.0.0.1:25443/hub", action: "started" as const }
-		}
-		return {
-			url: "ws://127.0.0.1:25443/hub",
-			action: "started" as const,
-			server: {
-				host: "127.0.0.1",
-				port: 25443,
-				url: "ws://127.0.0.1:25443/hub",
-				authToken: "test-token",
-				beginClose: () => ({ transportStopped: Promise.resolve(), closed: Promise.resolve() }),
-				close: async () => {
-					hub.closes++
-					if (hub.closeFails) {
-						throw new Error("the hub would not close")
-					}
-				},
-			},
-		}
+		throw new Error("Remote Control must not start the hub")
 	},
 }))
 
@@ -94,15 +52,11 @@ import { RemoteControlManager } from "./remoteControlManager"
 const freshManager = () => {
 	store.enabled = false
 	store.shared = []
-	hub.mode = "ok"
 	hub.starts = 0
-	hub.closes = 0
-	hub.lockedFor = 0
-	hub.startDelayMs = 0
-	hub.closeFails = false
-	hub.onShutdown = undefined
 	vi.mocked(Logger.warn).mockClear()
 	vi.mocked(Logger.record).mockClear()
+	vi.mocked(Logger.error).mockClear()
+	vi.mocked(Logger.info).mockClear()
 	relay.url = ""
 	relay.key = ""
 	relay.pollIntervalMs = 1500
@@ -112,83 +66,116 @@ const freshManager = () => {
 }
 
 describe("RemoteControlManager", () => {
-	it("stays disconnected when the stored choice is off, and starts no hub", async () => {
+	it("stays disconnected when the stored choice is off, and opens no link", async () => {
 		const manager = freshManager()
 		const status = await manager.ensureRestored()
 
 		assert.equal(status.state, "disconnected")
 		assert.equal(status.enabled, false)
-		assert.equal(status.url, "")
+		assert.equal(status.relayState, "")
 		assert.equal(hub.starts, 0)
+		await manager.dispose()
 	})
 
-	it("brings the hub up when the stored choice was left on", async () => {
+	it("opens the relay link when the stored choice was left on, and starts no hub", async () => {
+		const stub = await startRelayStub()
 		const manager = freshManager()
 		store.enabled = true
+		relay.url = stub.url
+		relay.key = "test-key"
 
-		const status = await manager.ensureRestored()
-
-		assert.equal(status.state, "connected")
-		assert.equal(status.enabled, true)
-		assert.equal(status.url, "ws://127.0.0.1:25443/hub")
-		assert.equal(hub.starts, 1)
+		try {
+			const status = await manager.ensureRestored()
+			assert.equal(status.state, "connected", JSON.stringify(status))
+			assert.equal(status.enabled, true)
+			assert.equal(status.relayState, "connected")
+			assert.equal(status.url, "")
+			assert.equal(hub.starts, 0, "Remote Control started the hub")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
 	})
 
 	it("reads the stored choice once per process", async () => {
 		const manager = freshManager()
 		await manager.ensureRestored()
 		store.enabled = true
-		const second = await manager.ensureRestored()
 
-		assert.equal(second.state, "disconnected")
-		assert.equal(hub.starts, 0)
+		const status = await manager.ensureRestored()
+
+		assert.equal(status.state, "disconnected")
+		await manager.dispose()
 	})
 
-	it("toggle turns the mode on, persists it, and reports the confirmed state", async () => {
+	it("toggle turns the mode on, persists it, and the state follows the relay link", async () => {
+		const stub = await startRelayStub()
 		const manager = freshManager()
-		await manager.ensureRestored()
+		relay.url = stub.url
+		relay.key = "test-key"
 
-		const status = await manager.toggle()
-
-		assert.equal(status.state, "connected")
-		assert.equal(status.enabled, true)
-		assert.equal(store.enabled, true)
+		try {
+			const status = await manager.toggle()
+			assert.equal(status.state, "connected", JSON.stringify(status))
+			assert.equal(status.enabled, true)
+			assert.equal(store.enabled, true)
+			assert.equal(hub.starts, 0)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
 	})
 
-	it("toggle again turns the mode off and closes the hub it opened", async () => {
+	it("toggle again turns the mode off and stops the link", async () => {
+		const stub = await startRelayStub()
 		const manager = freshManager()
-		await manager.toggle()
+		relay.url = stub.url
+		relay.key = "test-key"
+
+		try {
+			await manager.toggle()
+			const status = await manager.toggle()
+			assert.equal(status.state, "disconnected")
+			assert.equal(status.enabled, false)
+			assert.equal(status.relayState, "")
+			assert.equal(store.enabled, false)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("is on but not connected when no relay is set up, and keeps the stored choice", async () => {
+		const manager = freshManager()
 
 		const status = await manager.toggle()
 
 		assert.equal(status.state, "disconnected")
-		assert.equal(status.enabled, false)
-		assert.equal(status.url, "")
-		assert.equal(store.enabled, false)
-		assert.equal(hub.closes, 1)
-	})
-
-	it("reports a named failure when the hub cannot start, and keeps the stored choice", async () => {
-		const manager = freshManager()
-		hub.mode = "throw"
-
-		const status = await manager.toggle()
-
-		assert.equal(status.state, "failed")
 		assert.equal(status.enabled, true)
-		assert.equal(status.error, "EADDRINUSE: address already in use 127.0.0.1:25443")
-		assert.equal(status.url, "")
+		assert.equal(status.error, "")
 		assert.equal(store.enabled, true)
+		assert.equal(hub.starts, 0)
+		await manager.dispose()
 	})
 
-	it("reports a failure when the hub answers without a running server", async () => {
+	it("shows Failed with the link's reason when the relay cannot be reached, and the link logs it", async () => {
+		const stub = await startRelayStub()
 		const manager = freshManager()
-		hub.mode = "empty"
+		relay.url = stub.url
+		relay.key = "test-key"
+		await stub.close()
 
 		const status = await manager.toggle()
 
-		assert.equal(status.state, "failed")
-		assert.equal(status.error, "The hub reported no running server.")
+		assert.equal(status.state, "failed", JSON.stringify(status))
+		assert.equal(status.enabled, true)
+		assert.notEqual(status.error, "", "Failed was shown with no reason")
+		assert.equal(status.error, status.relayError)
+		assert.ok(
+			vi.mocked(Logger.warn).mock.calls.length + vi.mocked(Logger.error).mock.calls.length > 0,
+			"Failed was shown with no log line",
+		)
+		await manager.dispose()
 	})
 
 	it("joins one in-flight toggle rather than racing a start against a stop", async () => {
@@ -196,111 +183,99 @@ describe("RemoteControlManager", () => {
 
 		const [first, second] = await Promise.all([manager.toggle(), manager.toggle()])
 
-		assert.equal(hub.starts, 1)
-		assert.equal(first.state, "connected")
+		assert.equal(first.enabled, true)
 		assert.deepEqual(second, first)
+		await manager.dispose()
 	})
 
-	it("dispose stops the transport without erasing the choice the next activation reads", async () => {
+	it("dispose stops the link without erasing the choice the next activation reads", async () => {
+		const stub = await startRelayStub()
 		const manager = freshManager()
-		await manager.toggle()
+		relay.url = stub.url
+		relay.key = "test-key"
 
-		await manager.dispose()
-
-		assert.equal(hub.closes, 1)
-		assert.equal(store.enabled, true)
-		assert.equal(manager.status().state, "disconnected")
+		try {
+			await manager.toggle()
+			await manager.dispose()
+			assert.equal(store.enabled, true)
+			assert.equal(manager.status().relayState, "")
+		} finally {
+			await stub.close()
+		}
 	})
 })
 
-describe("RemoteControlManager starting while another Hub still holds its lock", () => {
-	const lockManager = (lockWaitMs: number) => {
+describe("RemoteControlManager following the computer's stored choice and relay settings", () => {
+	const until = async (check: () => boolean, ms = 2_000) => {
+		const deadline = Date.now() + ms
+		while (Date.now() < deadline && !check()) {
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		return check()
+	}
+	const followingManager = () => {
 		freshManager()
-		return new RemoteControlManager({ lockWaitMs, lockRetryMs: 20 })
+		return new RemoteControlManager({ followStoredMs: 20 })
 	}
 
-	it("waits for the lock, showing Connecting, then connects without a toggle", async () => {
-		const manager = lockManager(2_000)
+	it("stops its link when another window turns Remote Control off, and starts it when one turns it on", async () => {
+		const stub = await startRelayStub()
+		const manager = followingManager()
+		relay.url = stub.url
+		relay.key = "test-key"
 		store.enabled = true
-		hub.lockedFor = 2
-		const restoring = manager.ensureRestored()
-		await new Promise((resolve) => setTimeout(resolve, 5))
-		const waiting = manager.status()
-		const done = await restoring
-		assert.deepEqual(
-			{ waiting: [waiting.state, waiting.error], done: [done.state, done.error, done.enabled], starts: hub.starts },
-			{
-				waiting: ["connecting", "Waiting for the previous session to close"],
-				done: ["connected", "", true],
-				starts: 3,
-			},
-		)
-		await manager.dispose()
+
+		try {
+			await manager.ensureRestored()
+			assert.equal(manager.status().relayState, "connected")
+
+			store.enabled = false // another window's Off
+			assert.ok(await until(() => manager.status().enabled === false), "the window did not follow Off")
+			assert.equal(manager.status().state, "disconnected")
+			assert.equal(manager.status().relayState, "")
+
+			store.enabled = true // another window's On
+			assert.ok(await until(() => manager.status().relayState === "connected"), "the window did not follow On")
+			assert.equal(manager.status().state, "connected")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
 	})
 
-	it("names another window once the wait runs out", async () => {
-		const manager = lockManager(100)
+	it("opens its link again when another window changes the relay settings", async () => {
+		const first = await startRelayStub()
+		const second = await startRelayStub()
+		const manager = followingManager()
+		relay.url = first.url
+		relay.key = "test-key"
 		store.enabled = true
-		hub.lockedFor = 1_000
-		const done = await manager.ensureRestored()
-		assert.deepEqual(
-			[done.state, done.error, done.enabled],
-			[
-				"failed",
-				"Remote control is already running in another VS Code window. Turn it off there, then turn it on here.",
-				true,
-			],
-		)
-		await manager.dispose()
+
+		try {
+			await manager.ensureRestored()
+			assert.equal(manager.status().relayHost, first.host)
+
+			relay.url = second.url // another window saved new relay settings
+			assert.ok(
+				await until(() => manager.status().relayHost === second.host && manager.status().relayState === "connected"),
+				`the window stayed on the old relay: ${JSON.stringify(manager.status())}`,
+			)
+		} finally {
+			await manager.dispose()
+			await first.close()
+			await second.close()
+		}
 	})
 
-	it("Off during the wait ends it, and no start runs after", async () => {
-		const manager = lockManager(2_000)
-		store.enabled = true
-		hub.lockedFor = 1_000
-		const restoring = manager.ensureRestored()
-		await new Promise((resolve) => setTimeout(resolve, 50))
-		const off = await manager.setEnabled(false)
-		await restoring
-		const startsAfterOff = hub.starts
-		await new Promise((resolve) => setTimeout(resolve, 100))
-		assert.deepEqual(
-			{ state: off.state, enabled: off.enabled, stored: store.enabled, moreStarts: hub.starts - startsAfterOff },
-			{ state: "disconnected", enabled: false, stored: false, moreStarts: 0 },
-		)
+	it("stops following once disposed", async () => {
+		const manager = followingManager()
+		await manager.ensureRestored()
 		await manager.dispose()
-	})
 
-	it("fails at once on any other error, without waiting", async () => {
-		const manager = lockManager(2_000)
 		store.enabled = true
-		hub.mode = "throw"
-		const started = Date.now()
-		const done = await manager.ensureRestored()
-		assert.deepEqual([done.state, hub.starts, Date.now() - started < 500], ["failed", 1, true])
-		assert.match(done.error, /EADDRINUSE/)
-		await manager.dispose()
-	})
+		await new Promise((resolve) => setTimeout(resolve, 80))
 
-	it("logs a close that fails on a hub started just as Remote Control was turned off, and still settles as Off", async () => {
-		const manager = lockManager(2_000)
-		store.enabled = true
-		hub.startDelayMs = 150
-		hub.closeFails = true
-		const restoring = manager.ensureRestored()
-		await new Promise((resolve) => setTimeout(resolve, 40))
-		await manager.setEnabled(false)
-		const done = await restoring
-		assert.deepEqual([done.state, done.enabled, hub.closes], ["disconnected", false, 1])
-		assert.ok(
-			vi
-				.mocked(Logger.warn)
-				.mock.calls.some(
-					([line]) => String(line) === "Remote control could not close the hub it opened: the hub would not close",
-				),
-			"the failed close was not logged",
-		)
-		await manager.dispose()
+		assert.equal(manager.status().enabled, false)
 	})
 })
 
@@ -359,7 +334,8 @@ describe("RemoteControlManager relay link", () => {
 		const manager = freshManager()
 		const status = await manager.toggle()
 
-		assert.equal(status.state, "connected")
+		assert.equal(status.state, "disconnected")
+		assert.equal(status.enabled, true)
 		assert.equal(status.relayState, "")
 		assert.equal(status.relayHost, "")
 		assert.equal(status.relayError, "")
@@ -391,64 +367,6 @@ describe("RemoteControlManager relay link", () => {
 			assert.equal(status.relayError, "")
 			await manager.dispose()
 			assert.equal(manager.status().relayState, "")
-		} finally {
-			await stub.close()
-		}
-	})
-
-	it("stops the relay link and shows the line when another window closes the hub", async () => {
-		const stub = await startRelayStub()
-		const manager = freshManager()
-		relay.url = stub.url
-		relay.key = "test-key"
-
-		try {
-			const started = await manager.toggle()
-			assert.equal(started.relayState, "connected", JSON.stringify(started))
-			assert.ok(hub.onShutdown, "the hub was not given a shutdown notice")
-
-			await hub.onShutdown?.()
-
-			const status = manager.status()
-			assert.equal(status.state, "failed")
-			assert.equal(status.error, "Remote Control is running in another window.")
-			assert.equal(status.relayState, "", "the relay link was not stopped")
-			assert.equal(status.enabled, true, "the stored choice must stay on")
-			assert.equal(store.enabled, true)
-			assert.equal(
-				vi.mocked(Logger.warn).mock.calls.filter(([line]) => String(line).includes("closed by another window")).length,
-				1,
-			)
-		} finally {
-			await manager.dispose()
-			await stub.close()
-		}
-	})
-
-	it("does not show the line when this window stops the hub itself", async () => {
-		const stub = await startRelayStub()
-		const manager = freshManager()
-		relay.url = stub.url
-		relay.key = "test-key"
-
-		try {
-			await manager.toggle()
-			const stopped = await manager.toggle()
-			assert.equal(stopped.state, "disconnected")
-			assert.equal(stopped.error, "")
-			await hub.onShutdown?.()
-			assert.equal(manager.status().state, "disconnected")
-			assert.equal(manager.status().error, "")
-			assert.equal(
-				vi.mocked(Logger.warn).mock.calls.filter(([line]) => String(line).includes("closed by another window")).length,
-				0,
-			)
-			await manager.toggle()
-			await manager.dispose()
-			assert.equal(
-				vi.mocked(Logger.warn).mock.calls.filter(([line]) => String(line).includes("closed by another window")).length,
-				0,
-			)
 		} finally {
 			await stub.close()
 		}
@@ -560,12 +478,16 @@ function startChatRelayStub() {
 	// A relay with a table keeps the chats store; `records` is what it holds there, by chat id.
 	const table = {
 		enabled: false,
+		// Set to make the read of the chats store fail.
+		failReads: false,
 		records: new Map<string, { name?: string; working?: boolean; window?: string; pending?: boolean }>(),
 		// The other stores it keeps (`windows`, `requests`), by store name and record id.
 		others: new Map<string, Map<string, unknown>>(),
 	}
 	// Every name a chat was registered under, in order.
 	const registrations: Array<{ id: string; name: string }> = []
+	// Every chat the extension has asked for in a poll.
+	const polled = new Set<string>()
 	let seq = 0
 	const server = createServer(async (request, response) => {
 		const url = new URL(request.url ?? "/", "http://127.0.0.1")
@@ -645,7 +567,9 @@ function startChatRelayStub() {
 		}
 		const storeRoute = /^store\/chats(?:\/([A-Za-z0-9_-]+))?$/.exec(route)
 		if (storeRoute) {
-			if (request.method === "GET") {
+			if (request.method === "GET" && table.failReads) {
+				json(500, { error: "boom" })
+			} else if (request.method === "GET") {
 				json(200, { records: Object.fromEntries([...table.records].map(([id, value]) => [id, { value, at: 0 }])) })
 			} else if (url.searchParams.has("remove")) {
 				table.records.delete(storeRoute[1] ?? "")
@@ -678,6 +602,7 @@ function startChatRelayStub() {
 		if (route === "poll") {
 			const sessions: Record<string, unknown> = {}
 			for (const id of Object.keys(body.cursors ?? {})) {
+				polled.add(id)
 				const events = inbound.get(id) ?? []
 				inbound.set(id, [])
 				sessions[id] = { events, cursor: seq, dropped: 0 }
@@ -714,6 +639,7 @@ function startChatRelayStub() {
 		serverInfo: typeof serverInfo
 		table: typeof table
 		registrations: typeof registrations
+		polled: typeof polled
 		devices: typeof devices
 		deviceSendsImage: (chatId: string, mime: string, data: string) => string
 		deviceSends: (chatId: string, kind: string, payload: unknown, from?: string) => void
@@ -734,6 +660,7 @@ function startChatRelayStub() {
 				serverInfo,
 				table,
 				registrations,
+				polled,
 				devices,
 				// As the page sends one: an image is its own event in the chat's inbound queue, ahead of its message.
 				deviceSendsImage: (chatId, mime, data) => {
@@ -787,7 +714,7 @@ function fakeChat(messages: Array<{ ts: number; type: string; ask?: string; say?
 		name: async (_chatId: string) => ({ title: "A chat", isActive: true }),
 		rename: async (_chatId: string, _name: string) => {},
 		getAutoApprove: async (): Promise<Record<string, boolean>> => ({ readFiles: true }),
-		setAutoApprove: async (_action: string, _enabled: boolean) => {},
+		setAutoApprove: async (_chatId: string | undefined, _action: string, _enabled: boolean) => {},
 		contextLimits: async () => ({ window: 1000, compactAt: 810 }),
 		allChatsCost: async () => 0,
 		compact: async () => "",
@@ -1099,7 +1026,7 @@ describe("RemoteControlManager shared chats", () => {
 		}
 		const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 		access.getAutoApprove = async () => ({ ...settings })
-		access.setAutoApprove = async (action: string, enabled: boolean) => {
+		access.setAutoApprove = async (_chatId: string | undefined, action: string, enabled: boolean) => {
 			const current = { ...settings }
 			await pause(30)
 			settings = { ...current, [action]: enabled }
@@ -1127,6 +1054,59 @@ describe("RemoteControlManager shared chats", () => {
 					messages: ["first", "second"],
 				},
 			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("changes the shared chat's own mode and effort from the page, and shows the page that chat's mode", async () => {
+		const stub = await startChatRelayStub()
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		const { access } = fakeChat([{ ts: 1, type: "say", say: "text", text: "ready" }])
+		const presets: Array<[string | undefined, string]> = []
+		const efforts: Array<[string | undefined, string]> = []
+		const modeAsked: Array<string | undefined> = []
+		manager.setChatAccess({
+			...access,
+			chatMode: async (chatId?: string) => {
+				modeAsked.push(chatId)
+				return {
+					preset: "acceptEdits",
+					mode: "act",
+					actions: { readFiles: true, editFiles: true, executeSafeCommands: false, useBrowser: true, useMcp: false },
+					effort: "high",
+					effortLevels: ["none", "low", "medium", "high", "xhigh"],
+					presets: [],
+					modes: [],
+				} as never
+			},
+			setChatPreset: async (chatId: string | undefined, preset: string) => {
+				presets.push([chatId, preset])
+			},
+			setChatEffort: async (chatId: string | undefined, effort: string) => {
+				efforts.push([chatId, effort])
+			},
+		})
+		try {
+			await manager.toggle()
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => stub.outbound.some((event) => event.kind === "snapshot")), "no snapshot was posted")
+			const snapshot = stub.outbound.find((event) => event.kind === "snapshot")
+			assert.equal(snapshot?.payload.meta.chatMode?.preset, "acceptEdits")
+			assert.equal(snapshot?.payload.meta.chatMode?.effort, "high")
+			assert.ok(modeAsked.includes("chat-0001"), "the chat's own mode was not read")
+			stub.deviceSends("chat-0001", "mode", { preset: "plan" })
+			stub.deviceSends("chat-0001", "effort", { effort: "low" })
+			assert.ok(
+				await waitUntil(() => presets.length === 1 && efforts.length === 1, 3000),
+				"the page's changes did not arrive",
+			)
+			assert.deepEqual({ presets, efforts }, { presets: [["chat-0001", "plan"]], efforts: [["chat-0001", "low"]] })
 		} finally {
 			await manager.dispose()
 			await stub.close()
@@ -2099,39 +2079,158 @@ describe("RemoteControlManager which window owns a shared chat", () => {
 		}
 	})
 
-	it("claims a shared chat for this window when it is opened in this window's chat view, and not before", async () => {
+	const ownedSetup = async (windowId = "test-window") => {
 		const stub = await startChatRelayStub()
 		stub.table.enabled = true
 		const manager = freshManager()
-		manager.setWindowId("test-window")
+		manager.setWindowId(windowId)
 		relay.url = stub.url
 		relay.key = "test-key"
 		relay.pollIntervalMs = 40
+		manager.setChatAccess(closedChat(fakeChat([]).access) as any)
+		return { stub, manager }
+	}
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 400))
+
+	it("claims a shared chat once when it is opened in this window, and neither records nor polls it before", async () => {
+		const { stub, manager } = await ownedSetup()
 		store.shared = ["chat-0001"]
-		const { access } = fakeChat([])
-		let open = false
+		try {
+			await manager.toggle()
+			await settle()
+			assert.equal(stub.table.records.has("chat-0001"), false, "a window that does not hold the chat wrote its record")
+			assert.equal(stub.polled.has("chat-0001"), false, "a window that does not hold the chat polled it")
+			await manager.chatOpened("chat-0001")
+			assert.ok(await waitUntil(() => windowOf(stub, "chat-0001") === "test-window"), "opening the chat did not claim it")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001")), "the chat's own window did not poll it")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("claims a chat opened before the link started, when the link starts", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001"]
+		try {
+			await manager.chatOpened("chat-0001")
+			await manager.toggle()
+			assert.ok(await waitUntil(() => windowOf(stub, "chat-0001") === "test-window"), "the chat was not claimed")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("claims a chat whose record names no window, so it is not left with no window to answer it", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001"]
+		stub.table.records.set("chat-0001", { name: "chat-0001", working: false })
+		try {
+			await manager.toggle()
+			assert.ok(await waitUntil(() => windowOf(stub, "chat-0001") === "test-window"), "the chat was not claimed")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001")), "the chat was not polled")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("holds a chat whose record names this window after a reload, with nothing remembered", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001"]
+		stub.table.records.set("chat-0001", { name: "chat-0001", working: false, window: "test-window" })
+		try {
+			await manager.toggle()
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001")), "the chat's own window did not poll it")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("never polls or rewrites a chat whose record names another window", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001"]
+		stub.table.records.set("chat-0001", { name: "chat-0001", working: false, window: "other-window" })
+		try {
+			await manager.toggle()
+			await settle()
+			assert.equal(stub.polled.has("chat-0001"), false, "another window's chat was polled")
+			assert.equal(windowOf(stub, "chat-0001"), "other-window")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("lets a chat go when another window takes it, and does not take it back while it stays open here", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001"]
+		// The chat stays this window's focused chat throughout, as it does while its tab stays open.
 		manager.setChatAccess({
-			...access,
-			view: async (chatId: string) => {
-				const view = await access.view()
-				return view && { ...view, isActive: open, title: chatId }
-			},
-			name: async (chatId: string) => ({ title: chatId, isActive: open }),
+			...closedChat(fakeChat([]).access),
+			name: async (chatId: string) => ({ title: chatId, isActive: true }),
 		} as any)
 		try {
 			await manager.toggle()
-			assert.ok(await waitUntil(() => stub.table.records.has("chat-0001")), "the chat's record was never written")
-			assert.equal(windowOf(stub, "chat-0001"), undefined, "claimed before it was opened here")
-			open = true
+			await manager.chatOpened("chat-0001")
+			assert.ok(await waitUntil(() => windowOf(stub, "chat-0001") === "test-window"), "the chat was not claimed")
+			// Another window opens the same chat: the last claim wins.
+			stub.table.records.set("chat-0001", { name: "chat-0001", working: false, window: "other-window" })
+			await settle()
+			stub.polled.clear()
+			// Past the 5-second check of the shared chats' names, which used to claim the focused chat again.
+			await new Promise((resolve) => setTimeout(resolve, 6_000))
+			assert.equal(windowOf(stub, "chat-0001"), "other-window", "the chat was taken back")
+			assert.equal(stub.polled.has("chat-0001"), false, "the chat was polled after another window took it")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 15_000)
+
+	it("polls only what it already holds when the records cannot be read", async () => {
+		const { stub, manager } = await ownedSetup()
+		store.shared = ["chat-0001", "chat-0002"]
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001")), "the held chat was not polled")
+			stub.table.failReads = true
+			stub.polled.clear()
+			await settle()
+			assert.equal(stub.polled.has("chat-0001"), true, "the held chat stopped being polled")
+			assert.equal(stub.polled.has("chat-0002"), false, "a chat this window does not hold was polled")
 			assert.ok(
-				await waitUntil(() => windowOf(stub, "chat-0001") === "test-window", 12_000),
-				"opening the chat did not claim it",
+				vi
+					.mocked(Logger.warn)
+					.mock.calls.some(([line]) => String(line).includes("only the chats this window already holds")),
+				"the failed read was not logged",
 			)
 		} finally {
 			await manager.dispose()
 			await stub.close()
 		}
-	}, 20_000)
+	})
+
+	it("on a relay that keeps no chat records, polls only chats shared from or opened in this window", async () => {
+		const { stub, manager } = await ownedSetup()
+		stub.table.enabled = false
+		store.shared = ["chat-0001", "chat-0002"]
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001")), "the chat opened here was not polled")
+			await settle()
+			assert.equal(stub.polled.has("chat-0002"), false, "a chat neither shared from nor opened in this window was polled")
+			await manager.setChatShared("chat-0003", true)
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0003")), "the chat shared from here was not polled")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
 })
 
 describe("RemoteControlManager the window ID it gives the relay link", () => {
@@ -2381,6 +2480,41 @@ describe("RemoteControlManager new chats asked for from the page", () => {
 		}
 	}, 20_000)
 
+	it("a mode or effort chosen on a chat not started yet sets what a new chat starts with", async () => {
+		const { stub, manager } = await newChatWindow(() => ({}))
+		const presets: Array<[string | undefined, string]> = []
+		const efforts: Array<[string | undefined, string]> = []
+		const auto: Array<[string | undefined, string, boolean]> = []
+		const access = (manager as unknown as { chatAccess: Record<string, unknown> }).chatAccess
+		access.setChatPreset = async (chatId: string | undefined, preset: string) => {
+			presets.push([chatId, preset])
+		}
+		access.setChatEffort = async (chatId: string | undefined, effort: string) => {
+			efforts.push([chatId, effort])
+		}
+		access.setAutoApprove = async (chatId: string | undefined, action: string, enabled: boolean) => {
+			auto.push([chatId, action, enabled])
+		}
+		try {
+			requests(stub).set(REQUEST, { window: "test-window" })
+			assert.ok(await waitUntil(() => stub.table.records.has(REQUEST)), "the new chat was not recorded")
+			stub.deviceSends(REQUEST, "mode", { preset: "fullAuto" }, "device-1")
+			stub.deviceSends(REQUEST, "effort", { effort: "xhigh" }, "device-1")
+			stub.deviceSends(REQUEST, "autoApprove", { action: "useMcp", enabled: false }, "device-1")
+			assert.ok(
+				await waitUntil(() => presets.length > 0 && efforts.length > 0 && auto.length > 0, 3000),
+				"the page's changes did not arrive",
+			)
+			assert.deepEqual(
+				{ presets, efforts, auto },
+				{ presets: [[undefined, "fullAuto"]], efforts: [[undefined, "xhigh"]], auto: [[undefined, "useMcp", false]] },
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 20_000)
+
 	it("tells the page why when the chat could not be started, and shares nothing", async () => {
 		const { stub, manager, opened } = await newChatWindow(() => ({
 			refusal: "its tab in VS Code was closed. Start another new chat.",
@@ -2461,4 +2595,368 @@ describe("RemoteControlManager new chats asked for from the page", () => {
 			await stub.close()
 		}
 	}, 20_000)
+})
+
+describe("RemoteControlManager the chat's mode in everything it sends, and a chat another window has taken", () => {
+	const MODE = {
+		preset: "acceptEdits",
+		mode: "act",
+		actions: { readFiles: true, editFiles: true, executeSafeCommands: false, useBrowser: true, useMcp: false },
+		effortLevels: ["none", "low", "medium", "high", "xhigh"],
+		presets: [],
+		modes: [],
+	}
+	const of = (stub: Awaited<ReturnType<typeof startChatRelayStub>>, kind: string) =>
+		stub.outbound.filter((event) => event.chatId === "chat-0001" && event.kind === kind)
+	/** A shared chat whose mode read can be made to fail, whose name can change, and that is not the open chat. */
+	const setup = async (options: { table?: boolean } = {}) => {
+		const stub = await startChatRelayStub()
+		stub.table.enabled = options.table === true
+		const manager = freshManager()
+		if (options.table) {
+			manager.setWindowId("test-window")
+		}
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		const messages = [{ ts: 1, type: "say", say: "text", text: "hello" }]
+		const { access } = fakeChat(messages)
+		const chat = { title: "A chat", modeFails: false, modeReads: 0 }
+		manager.setChatAccess({
+			...access,
+			view: async () => {
+				const view = await access.view()
+				return { ...view, title: chat.title, isActive: false }
+			},
+			name: async () => ({ title: chat.title, isActive: false }),
+			chatMode: async () => {
+				chat.modeReads++
+				if (chat.modeFails) {
+					throw new Error("the mode could not be read")
+				}
+				return MODE as never
+			},
+		} as any)
+		return { stub, manager, messages, chat }
+	}
+	const settle = (ms = 500) => new Promise((resolve) => setTimeout(resolve, ms))
+
+	it("puts the chat's mode in the stamp event and in the title event", async () => {
+		const { stub, manager, chat } = await setup()
+		try {
+			await manager.toggle()
+			assert.ok(await waitUntil(() => of(stub, "stamp").length === 1), "the chat's queue was never told a stamp")
+			assert.equal(of(stub, "stamp")[0].payload.chatMode?.preset, "acceptEdits", "the stamp event carries no mode")
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => of(stub, "snapshot").length === 1), "no snapshot was posted")
+			chat.title = "A new name"
+			assert.ok(await waitUntil(() => of(stub, "title").length === 1), "no title event was posted")
+			assert.equal(of(stub, "title")[0].payload.chatMode?.preset, "acceptEdits", "the title event carries no mode")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 15_000)
+
+	it("sends the last mode it read for the chat when reading the mode fails", async () => {
+		const { stub, manager, messages, chat } = await setup()
+		try {
+			await manager.toggle()
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => of(stub, "snapshot").length === 1), "no snapshot was posted")
+			chat.modeFails = true
+			messages.push({ ts: 2, type: "say", say: "text", text: "second" })
+			assert.ok(await waitUntil(() => of(stub, "update").length === 1), "no update was posted")
+			assert.equal(
+				of(stub, "update")[0].payload.meta.chatMode?.preset,
+				"acceptEdits",
+				"the update went without the last mode read",
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 15_000)
+
+	it("holds what it would send while the chat's mode has never been read, and sends it once the mode is read", async () => {
+		const { stub, manager, chat } = await setup()
+		chat.modeFails = true
+		try {
+			await manager.toggle()
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => chat.modeReads >= 3), "the mode was not read again")
+			await settle()
+			assert.equal(of(stub, "stamp").length, 0, "a stamp went without the chat's mode")
+			assert.equal(of(stub, "snapshot").length, 0, "a whole chat went without the chat's mode")
+			chat.modeFails = false
+			assert.ok(await waitUntil(() => of(stub, "stamp").length === 1), "the stamp was never sent after the mode was read")
+			assert.ok(
+				await waitUntil(() => of(stub, "snapshot").length === 1),
+				"the whole chat was never sent after the mode was read",
+			)
+			assert.equal(of(stub, "snapshot")[0].payload.meta.chatMode?.preset, "acceptEdits")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 15_000)
+
+	it("sends nothing more for a chat another window has taken, and tells the chat's queue once that it let the chat go", async () => {
+		const { stub, manager, messages } = await setup({ table: true })
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			assert.ok(
+				await waitUntil(() => stub.table.records.get("chat-0001")?.window === "test-window"),
+				"the chat was not claimed",
+			)
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => of(stub, "snapshot").length === 1), "no snapshot was posted")
+			// Another window takes the chat: its record names that window from now on.
+			stub.table.records.set("chat-0001", { name: "A chat", working: false, window: "other-window" })
+			assert.ok(
+				await waitUntil(() => of(stub, "letGo").length === 1),
+				"the chat's queue was never told the chat was let go",
+			)
+			const sentBefore = stub.outbound.length
+			messages.push({ ts: 2, type: "say", say: "text", text: "written in the other window" })
+			await settle(700)
+			assert.equal(of(stub, "update").length, 0, "a window that no longer answers the chat sent a change to it")
+			assert.equal(of(stub, "letGo").length, 1, "the chat's queue was told more than once")
+			assert.equal(stub.outbound.length, sentBefore, "something more was sent for a chat this window let go")
+			// A whole chat is not sent for a chat this window does not hold.
+			await (manager as any).sendSnapshot("chat-0001")
+			assert.equal(of(stub, "snapshot").length, 1, "a whole chat was sent for a chat this window does not hold")
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 15_000)
+})
+
+describe("RemoteControlManager a rename from the page while the names check is reading", () => {
+	it("keeps the new name on the relay when a names check that read the old name finishes after the rename", async () => {
+		const stub = await startChatRelayStub()
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		const { access } = fakeChat([{ ts: 1, type: "say", say: "text", text: "hello" }])
+		const chat = { title: "A chat", armed: false, waiting: false, release: () => {} }
+		manager.setChatAccess({
+			...access,
+			view: async () => ({ ...(await access.view()), title: chat.title, isActive: false }),
+			// One read can be held open after it has read the name, as a slow read of the chat's file is.
+			name: async () => {
+				const title = chat.title
+				if (chat.armed) {
+					chat.armed = false
+					chat.waiting = true
+					await new Promise<void>((resolve) => {
+						chat.release = resolve
+					})
+				}
+				return { title, isActive: false }
+			},
+			rename: async (_id: string, name: string) => {
+				chat.title = name
+			},
+		} as any)
+		const names = () => stub.registrations.filter((entry) => entry.id === "chat-0001").map((entry) => entry.name)
+		try {
+			await manager.toggle()
+			assert.ok(await waitUntil(() => names().at(-1) === "A chat"), "the chat was never registered")
+			// The next names check reads "A chat" and is held there.
+			chat.armed = true
+			assert.ok(await waitUntil(() => chat.waiting, 8000), "no names check read the name")
+			stub.deviceSends("chat-0001", "rename", { name: "Renamed from the phone" })
+			assert.ok(await waitUntil(() => names().at(-1) === "Renamed from the phone"), "the rename never reached the relay")
+			chat.release()
+			await new Promise((resolve) => setTimeout(resolve, 1500))
+			assert.equal(names().at(-1), "Renamed from the phone", `the old name was written back: ${JSON.stringify(names())}`)
+		} finally {
+			chat.release()
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 20_000)
+})
+
+describe("RemoteControlManager a names check that starts while a rename from the page is being applied", () => {
+	it("keeps the new name on the relay when the check read the old name during the rename and finishes after it", async () => {
+		const stub = await startChatRelayStub()
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		const { access } = fakeChat([{ ts: 1, type: "say", say: "text", text: "hello" }])
+		const chat = {
+			title: "A chat",
+			renaming: false,
+			heldRead: false,
+			releaseRename: () => {},
+			releaseRead: () => {},
+		}
+		manager.setChatAccess({
+			...access,
+			view: async () => ({ ...(await access.view()), title: chat.title, isActive: false }),
+			// A read that starts while the rename is being applied reads the old name and is held open.
+			name: async () => {
+				const title = chat.title
+				if (chat.renaming && !chat.heldRead) {
+					chat.heldRead = true
+					await new Promise<void>((resolve) => {
+						chat.releaseRead = resolve
+					})
+				}
+				return { title, isActive: false }
+			},
+			// The rename is held open before it writes the new name, as a slow write of the chat's file is.
+			rename: async (_id: string, name: string) => {
+				chat.renaming = true
+				await new Promise<void>((resolve) => {
+					chat.releaseRename = resolve
+				})
+				chat.title = name
+				chat.renaming = false
+			},
+		} as any)
+		const names = () => stub.registrations.filter((entry) => entry.id === "chat-0001").map((entry) => entry.name)
+		try {
+			await manager.toggle()
+			assert.ok(await waitUntil(() => names().at(-1) === "A chat"), "the chat was never registered")
+			stub.deviceSends("chat-0001", "rename", { name: "Renamed from the phone" })
+			assert.ok(
+				await waitUntil(() => chat.heldRead, 8000),
+				"no names check read the name while the rename was being applied",
+			)
+			chat.releaseRename()
+			assert.ok(await waitUntil(() => names().at(-1) === "Renamed from the phone"), "the rename never reached the relay")
+			chat.releaseRead()
+			await new Promise((resolve) => setTimeout(resolve, 1500))
+			assert.equal(names().at(-1), "Renamed from the phone", `the old name was written back: ${JSON.stringify(names())}`)
+		} finally {
+			chat.releaseRename()
+			chat.releaseRead()
+			await manager.dispose()
+			await stub.close()
+		}
+	}, 20_000)
+})
+
+describe("RemoteControlManager what the phone sends, through the chat's second queue", () => {
+	const debugLines = () => vi.mocked(Logger.debug).mock.calls.map(([line]) => String(line))
+	/** A shared chat this window holds, on a relay with chat records, whose effort the phone can change. */
+	const setup = async () => {
+		vi.mocked(Logger.debug).mockClear()
+		const stub = await startChatRelayStub()
+		stub.table.enabled = true
+		const manager = freshManager()
+		manager.setWindowId("test-window")
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-0001"]
+		const { access } = fakeChat([{ ts: 1, type: "say", say: "text", text: "hello" }])
+		const chat = { effort: "low", efforts: [] as string[] }
+		manager.setChatAccess({
+			...access,
+			view: async () => {
+				const view = await access.view()
+				return { ...view, title: "A chat", isActive: false }
+			},
+			name: async () => ({ title: "A chat", isActive: false }),
+			chatMode: async () =>
+				({
+					preset: "acceptEdits",
+					mode: "act",
+					actions: { readFiles: true, editFiles: true, executeSafeCommands: false, useBrowser: true, useMcp: false },
+					effort: chat.effort,
+					effortLevels: ["none", "low", "high"],
+					presets: [],
+					modes: [],
+				}) as never,
+			setChatEffort: async (_chatId: string | undefined, effort: string) => {
+				chat.efforts.push(effort)
+				chat.effort = effort
+			},
+		} as any)
+		return { stub, manager, chat }
+	}
+	const snapshots = (stub: Awaited<ReturnType<typeof startChatRelayStub>>) =>
+		stub.outbound.filter((event) => event.chatId === "chat-0001" && event.kind === "snapshot")
+
+	it("applies an effort the phone sent to the chat's second queue, and logs it with its value and the queue", async () => {
+		const { stub, manager, chat } = await setup()
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001-phone")), "the chat's second queue was not polled")
+			stub.deviceSends("chat-0001-phone", "effort", { effort: "high" })
+			assert.ok(await waitUntil(() => chat.efforts.length === 1), "the effort from the second queue was not applied")
+			assert.deepEqual(chat.efforts, ["high"])
+			assert.ok(
+				debugLines().some(
+					(line) =>
+						line ===
+						"Remote control received a effort event for chat chat-0001 (effort high), from the chat's second queue",
+				),
+				`no line for the effort received; the lines were ${JSON.stringify(debugLines())}`,
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("logs a copy of the chat sent with a mode or effort other than the one sent last", async () => {
+		const { stub, manager } = await setup()
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => snapshots(stub).length === 1), "no snapshot was posted")
+			assert.ok(await waitUntil(() => stub.polled.has("chat-0001-phone")), "the chat's second queue was not polled")
+			stub.deviceSends("chat-0001-phone", "effort", { effort: "high" })
+			stub.deviceSends("chat-0001-phone", "sync", {})
+			assert.ok(await waitUntil(() => snapshots(stub).length === 2), "no second snapshot was posted")
+			assert.equal(snapshots(stub)[1].payload.meta.chatMode?.effort, "high")
+			const sending = debugLines().filter((line) => line.startsWith("Remote control is sending chat chat-0001 with mode"))
+			assert.deepEqual(sending, [
+				"Remote control is sending chat chat-0001 with mode act, preset acceptEdits, effort low",
+				"Remote control is sending chat chat-0001 with mode act, preset acceptEdits, effort high (was act, preset acceptEdits, effort low)",
+			])
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
+	it("writes the chat's record again, naming this window, when a device asks for the chat whole", async () => {
+		const { stub, manager } = await setup()
+		try {
+			await manager.toggle()
+			await manager.chatOpened("chat-0001")
+			assert.ok(
+				await waitUntil(() => stub.table.records.get("chat-0001")?.window === "test-window"),
+				"the chat was not claimed",
+			)
+			// The stored record drifted while this window still holds the chat.
+			stub.table.records.set("chat-0001", { name: "stale", working: false, window: "test-window" })
+			stub.deviceSends("chat-0001", "sync", {})
+			assert.ok(await waitUntil(() => snapshots(stub).length === 1), "no snapshot was posted")
+			assert.equal(stub.table.records.get("chat-0001")?.name, "A chat", "the drifted record was not written again")
+			assert.equal(stub.table.records.get("chat-0001")?.window, "test-window")
+			assert.ok(
+				debugLines().some((line) => line.endsWith("renewed this window's claim on chat chat-0001")),
+				"the renewed claim was not logged",
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
 })

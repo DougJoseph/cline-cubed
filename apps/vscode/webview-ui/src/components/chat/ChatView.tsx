@@ -12,7 +12,6 @@ import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfigura
 import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { intakeDataUrls, reportImageIntakeNotices } from "@/utils/imageIntake"
 import { Navbar } from "../menu/Navbar"
-import AutoApproveBar from "./auto-approve-menu/AutoApproveBar"
 // Import utilities and hooks from the new structure
 import {
 	ActionButtons,
@@ -464,7 +463,6 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 				className="bg-(--vscode-sidebar-background) flex flex-col"
 				hidden={conversationLoading && !task}
 				style={{ gridRow: "2" }}>
-				<AutoApproveBar />
 				<ActionButtons
 					chatState={chatState}
 					messageHandlers={messageHandlers}

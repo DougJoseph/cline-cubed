@@ -1210,7 +1210,7 @@ describe("RelayLink", () => {
 				at: 1,
 			})
 
-		it("writes this window's id into the record of a chat this window owns, and none into one it does not", async () => {
+		it("writes this window's id into the record of a chat this window holds, and no record for one it does not", async () => {
 			relay = await tableRelay()
 			const link = new RelayLink({
 				url: relay.url,
@@ -1225,9 +1225,14 @@ describe("RelayLink", () => {
 			])
 			await link.claimChat("chat-0001")
 			await link.start()
-			await waitFor(() => record() !== undefined && record("chat-0002") !== undefined)
+			await waitFor(() => record() !== undefined)
+			await waitFor(() => polledChats().has("chat-0001"))
+			await new Promise((resolve) => setTimeout(resolve, 200))
 			expect(record()).toEqual({ name: "Mine", working: false, window: "window-a" })
-			expect(record("chat-0002")).toEqual({ name: "Not claimed", working: false })
+			// A window that does not hold a chat writes no record for it, and does not poll it.
+			expect(record("chat-0002")).toBeUndefined()
+			expect(polledChats().has("chat-0001")).toBe(true)
+			expect(polledChats().has("chat-0002")).toBe(false)
 			link.stop()
 		})
 
@@ -1240,16 +1245,19 @@ describe("RelayLink", () => {
 				pollIntervalMs: 50,
 				windowId: "window-a",
 			})
+			otherWindowOwns("chat-0001")
 			await link.setSharedChats([{ id: "chat-0001", name: "Chat" }])
 			await link.start()
-			await waitFor(() => record() !== undefined)
-			expect(record()?.window).toBeUndefined()
+			await new Promise((resolve) => setTimeout(resolve, 200))
+			expect(record()?.window).toBe("other-window")
 			await link.claimChat("chat-0001")
 			expect(record()?.window).toBe("window-a")
+			await waitFor(() => polledChats().has("chat-0001"))
+			expect(polledChats().has("chat-0001")).toBe(true)
 			link.stop()
 		})
 
-		it("leaves out of its poll a chat whose record names another window, and polls the rest", async () => {
+		it("polls only the chats it holds: not one whose record names another window, and not one with no record", async () => {
 			relay = await tableRelay()
 			otherWindowOwns("chat-0001")
 			const link = new RelayLink({
@@ -1261,20 +1269,50 @@ describe("RelayLink", () => {
 			})
 			await link.setSharedChats([
 				{ id: "chat-0001", name: "Elsewhere" },
-				{ id: "chat-0002", name: "Unnamed owner" },
+				{ id: "chat-0002", name: "No record" },
+				{ id: "chat-0003", name: "Mine" },
 			])
+			await link.claimChat("chat-0003")
 			await link.start()
-			await waitFor(() => polledChats().has("chat-0002"))
+			await waitFor(() => polledChats().has("chat-0003"))
 			await new Promise((resolve) => setTimeout(resolve, 200))
-			expect(polledChats().has("chat-0002")).toBe(true)
+			expect(polledChats().has("chat-0003")).toBe(true)
+			expect(polledChats().has("chat-0002")).toBe(false)
 			expect(polledChats().has("chat-0001")).toBe(false)
+			expect(link.holds("chat-0003")).toBe(true)
+			expect(link.holds("chat-0001")).toBe(false)
 			// Its record is still the other window's.
 			expect(record()?.window).toBe("other-window")
 			link.stop()
 		})
 
-		it("polls a chat whose record names no window", async () => {
+		it("claims a chat whose record names no window, then polls it", async () => {
 			relay = await tableRelay()
+			;(relay.stores.get("chats") ?? relay.stores.set("chats", new Map()).get("chats"))?.set("chat-0001", {
+				value: { name: "Chat", working: false },
+				at: 1,
+			})
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: "window-a",
+			})
+			await link.setSharedChats([{ id: "chat-0001", name: "Chat" }])
+			await link.start()
+			await waitFor(() => polledChats().has("chat-0001"))
+			expect(polledChats().has("chat-0001")).toBe(true)
+			expect(record()?.window).toBe("window-a")
+			link.stop()
+		})
+
+		it("holds a chat whose record names this window, with nothing remembered, as after a reload", async () => {
+			relay = await tableRelay()
+			;(relay.stores.get("chats") ?? relay.stores.set("chats", new Map()).get("chats"))?.set("chat-0001", {
+				value: { name: "Chat", working: false, window: "window-a" },
+				at: 1,
+			})
 			const link = new RelayLink({
 				url: relay.url,
 				key: KEY,
@@ -1289,30 +1327,8 @@ describe("RelayLink", () => {
 			link.stop()
 		})
 
-		it("still polls every chat, and says so, when the records cannot be read", async () => {
-			relay = await tableRelay({ failChatsRead: true })
-			otherWindowOwns("chat-0001")
-			const { Logger } = await import("@/shared/services/Logger")
-			const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {})
-			const link = new RelayLink({
-				url: relay.url,
-				key: KEY,
-				extensionVersion: VERSION,
-				pollIntervalMs: 50,
-				windowId: "window-a",
-			})
-			await link.setSharedChats([{ id: "chat-0001", name: "Elsewhere" }])
-			await link.start()
-			await waitFor(() => polledChats().has("chat-0001"))
-			expect(polledChats().has("chat-0001")).toBe(true)
-			expect(warn.mock.calls.some(([line]) => String(line).includes("could not read which window"))).toBe(true)
-			link.stop()
-			warn.mockRestore()
-		})
-
-		it("changes nothing on a relay without a table", async () => {
-			relay = await startStubRelay({ protocol: 1 })
-			otherWindowOwns("chat-0001")
+		it("lets a chat go when its record comes to name another window", async () => {
+			relay = await tableRelay()
 			const link = new RelayLink({
 				url: relay.url,
 				key: KEY,
@@ -1324,7 +1340,72 @@ describe("RelayLink", () => {
 			await link.claimChat("chat-0001")
 			await link.start()
 			await waitFor(() => polledChats().has("chat-0001"))
+			otherWindowOwns("chat-0001")
+			await waitFor(() => !link.holds("chat-0001"))
+			relay.polled.length = 0
+			await new Promise((resolve) => setTimeout(resolve, 300))
+			expect(polledChats().has("chat-0001")).toBe(false)
+			expect(record()?.window).toBe("other-window")
+			link.stop()
+		})
+
+		it("polls only what it already holds, and says so, when the records cannot be read", async () => {
+			relay = await tableRelay({ failChatsRead: true })
+			otherWindowOwns("chat-0001")
+			const { Logger } = await import("@/shared/services/Logger")
+			const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {})
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: "window-a",
+			})
+			await link.setSharedChats([
+				{ id: "chat-0001", name: "Elsewhere" },
+				{ id: "chat-0002", name: "Mine" },
+			])
+			await link.claimChat("chat-0002")
+			await link.start()
+			await waitFor(() => polledChats().has("chat-0002"))
+			await new Promise((resolve) => setTimeout(resolve, 200))
+			expect(polledChats().has("chat-0002")).toBe(true)
+			expect(polledChats().has("chat-0001")).toBe(false)
+			expect(warn.mock.calls.some(([line]) => String(line).includes("only the chats this window already holds"))).toBe(true)
+			link.stop()
+			warn.mockRestore()
+		})
+
+		it("without a window id, polls every shared chat, as a host with no windows does", async () => {
+			relay = await tableRelay()
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.setSharedChats([{ id: "chat-0001", name: "Chat" }])
+			await link.start()
+			await waitFor(() => polledChats().has("chat-0001"))
 			expect(polledChats().has("chat-0001")).toBe(true)
+			link.stop()
+		})
+
+		it("on a relay without a table, polls only the chats claimed in this window, and writes no record", async () => {
+			relay = await startStubRelay({ protocol: 1 })
+			otherWindowOwns("chat-0001")
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 50,
+				windowId: "window-a",
+			})
+			await link.setSharedChats([
+				{ id: "chat-0001", name: "Chat" },
+				{ id: "chat-0002", name: "Not opened here" },
+			])
+			await link.claimChat("chat-0001")
+			await link.start()
+			await waitFor(() => polledChats().has("chat-0001"))
+			await new Promise((resolve) => setTimeout(resolve, 200))
+			expect(polledChats().has("chat-0001")).toBe(true)
+			expect(polledChats().has("chat-0002")).toBe(false)
 			// Nothing was written to the chats store: the record is still what it was.
 			expect((relay.stores.get("chats")?.get("chat-0001")?.value as { name?: string })?.name).toBe("Elsewhere")
 			link.stop()
@@ -1778,7 +1859,10 @@ describe("RelayLink", () => {
 		expect(link.currentStatus().checkFinding).toBe(
 			"The relay's own check: it cannot write to its data folder or lock its files.",
 		)
-		await new Promise((resolve) => setTimeout(resolve, 250))
+		// The first poll reads the check for the once-a-minute watch; it starts up to 289 ms after the
+		// link connects (the poll interval plus its jitter), so it is waited for, not timed.
+		await waitFor(() => relay!.checkReads.count >= 2)
+		await new Promise((resolve) => setTimeout(resolve, 100))
 		expect(link.currentStatus().checkFinding).not.toBe("")
 		// The self-check for the problem, and the first reading of the once-a-minute watch.
 		expect(relay.checkReads.count).toBe(2)
@@ -2032,4 +2116,97 @@ describe("an address that is not the relay", () => {
 		expect(status.state).toBe("connected")
 		link.stop()
 	})
+})
+
+describe("RelayLink the chat's second queue, for what the phone sends", () => {
+	let relay: Awaited<ReturnType<typeof startStubRelay>> | undefined
+	afterEach(async () => {
+		await relay?.close()
+		relay = undefined
+	})
+	const record = (chatId = "chat-0001") => relay?.stores.get("chats")?.get(chatId)?.value as { window?: string } | undefined
+	const polledIds = () => new Set((relay?.polled ?? []).flat())
+	const waitFor = async (condition: () => boolean, ms = 3000) => {
+		const deadline = Date.now() + ms
+		while (!condition() && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 30))
+		}
+		return condition()
+	}
+	const link = (received: Array<{ chatId: string; kind: string; queue?: string }>) =>
+		new RelayLink({
+			url: relay!.url,
+			key: KEY,
+			extensionVersion: VERSION,
+			pollIntervalMs: 50,
+			windowId: "window-a",
+			onChatEvent: (chatId, event, queue) => received.push({ chatId, kind: event.kind, queue }),
+		})
+
+	it("registers a second queue for a chat it holds, polls it, and passes on what the phone sends there as that chat's", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+		const received: Array<{ chatId: string; kind: string; queue?: string }> = []
+		const a = link(received)
+		await a.setSharedChats([{ id: "chat-0001", name: "Mine" }])
+		await a.claimChat("chat-0001")
+		await a.start()
+		expect(await waitFor(() => relay!.chats.has("chat-0001-phone"))).toBe(true)
+		expect(await waitFor(() => polledIds().has("chat-0001-phone"))).toBe(true)
+		relay.deviceSends("chat-0001-phone", { kind: "effort", payload: { effort: "high" }, sentAt: Date.now() })
+		relay.deviceSends("chat-0001", { kind: "sync", payload: {}, sentAt: Date.now() })
+		expect(await waitFor(() => received.length === 2)).toBe(true)
+		expect(received).toContainEqual({ chatId: "chat-0001", kind: "effort", queue: "second" })
+		expect(received).toContainEqual({ chatId: "chat-0001", kind: "sync", queue: "own" })
+		// The relay's list of chats is not where a chat's second queue is named as a chat.
+		expect([...relay.chats.keys()].filter((id) => id.endsWith("-phone"))).toEqual(["chat-0001-phone"])
+		a.stop()
+	})
+
+	it("neither registers nor polls the second queue of a chat another window holds", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+		const chats = relay.stores.get("chats") ?? relay.stores.set("chats", new Map()).get("chats")!
+		chats.set("chat-0002", { value: { name: "Elsewhere", working: false, window: "other-window" }, at: 1 })
+		const a = link([])
+		await a.setSharedChats([
+			{ id: "chat-0001", name: "Mine" },
+			{ id: "chat-0002", name: "Elsewhere" },
+		])
+		await a.claimChat("chat-0001")
+		await a.start()
+		expect(await waitFor(() => polledIds().has("chat-0001-phone"))).toBe(true)
+		await new Promise((resolve) => setTimeout(resolve, 300))
+		expect(relay.chats.has("chat-0002-phone")).toBe(false)
+		expect(polledIds().has("chat-0002-phone")).toBe(false)
+		a.stop()
+	})
+
+	it("registers the second queue again when the relay has forgotten it", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+		const a = link([])
+		await a.setSharedChats([{ id: "chat-0001", name: "Mine" }])
+		await a.claimChat("chat-0001")
+		await a.start()
+		expect(await waitFor(() => relay!.chats.has("chat-0001-phone"))).toBe(true)
+		relay.chats.delete("chat-0001-phone")
+		expect(await waitFor(() => relay!.chats.has("chat-0001-phone"))).toBe(true)
+		a.stop()
+	})
+
+	it("writes the chat's record again, naming this window, when its claim is renewed", async () => {
+		relay = await tableRelayFor()
+		const a = link([])
+		await a.setSharedChats([{ id: "chat-0001", name: "Mine" }])
+		await a.claimChat("chat-0001")
+		await a.start()
+		expect(await waitFor(() => record()?.window === "window-a")).toBe(true)
+		// The record drifts while this window still holds the chat in its own memory.
+		relay.stores.get("chats")!.set("chat-0001", { value: { name: "Mine", working: false, window: "gone-window" }, at: 2 })
+		await a.renewClaim("chat-0001")
+		expect(record()?.window).toBe("window-a")
+		a.stop()
+	})
+
+	async function tableRelayFor() {
+		return startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+	}
 })

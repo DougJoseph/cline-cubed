@@ -1,3 +1,4 @@
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useStaticProviderSelection } from "@/hooks/useStaticProviderSelection"
@@ -5,7 +6,6 @@ import { ApiKeyField } from "../common/ApiKeyField"
 import { ModelInfoView } from "../common/ModelInfoView"
 import { ModelSelector } from "../common/ModelSelector"
 import ReasoningEffortSelector from "../ReasoningEffortSelector"
-import { supportsReasoningEffortForModelId } from "../utils/providerUtils"
 import { useApiConfigurationHandlers } from "../utils/useApiConfigurationHandlers"
 
 /**
@@ -30,7 +30,7 @@ export const OpenAINativeProvider = ({ showModelOptions, isPopup, currentMode }:
 		apiConfiguration,
 		currentMode,
 	)
-	const showReasoningEffort = supportsReasoningEffortForModelId(selectedModelId, true)
+	const showReasoningEffort = takesReasoningEffort({ providerId: "openai-native", modelId: selectedModelId })
 
 	return (
 		<div>

@@ -638,10 +638,19 @@ export const ExtensionStateContextProvider: React.FC<{
 								}
 							}
 
-							// Versioning logic for autoApprovalSettings
+							// Cline Cubed: each chat has its own mode. A snapshot built for another chat's
+							// sake carries none, and this surface keeps the mode it shows.
+							if (!Object.hasOwn(stateData, "mode")) {
+								stateData.mode = prevState.mode
+							}
+							const chatChanged = (stateData.activeTaskId ?? null) !== (prevState.activeTaskId ?? null)
+
+							// Versioning logic for autoApprovalSettings. A different chat brings its own
+							// options whatever their version.
 							const incomingVersion = stateData.autoApprovalSettings?.version ?? 1
 							const currentVersion = prevState.autoApprovalSettings?.version ?? 1
-							const shouldUpdateAutoApproval = incomingVersion > currentVersion
+							const shouldUpdateAutoApproval =
+								stateData.autoApprovalSettings !== undefined && (incomingVersion > currentVersion || chatChanged)
 
 							if (carriesConversation) {
 								// Route the snapshot's transcript through the convergent-replica reducer:

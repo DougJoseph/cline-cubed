@@ -3,6 +3,7 @@ import { openAiModelInfoSafeDefaults } from "@shared/api"
 import { CLINE_RECOMMENDED_MODELS_FALLBACK } from "@shared/cline/recommended-models"
 import { EmptyRequest } from "@shared/proto/cline/common"
 import { type ClineRecommendedModel, ClineRecommendedModelsResponse } from "@shared/proto/cline/models"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { useEffect, useMemo, useState } from "react"
 import styled from "styled-components"
@@ -211,7 +212,11 @@ export const ClinePassProvider = ({ showModelOptions, isPopup, currentMode }: Cl
 						selectedModel={selectedModel}
 					/>
 
-					{selectedModel.modelInfo.supportsReasoning === true && (
+					{takesReasoningEffort({
+						providerId: CLINE_PASS_PROVIDER_ID,
+						modelId: selectedModel.modelId,
+						supportsReasoning: selectedModel.modelInfo.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							onEffortChange={(effort) => {

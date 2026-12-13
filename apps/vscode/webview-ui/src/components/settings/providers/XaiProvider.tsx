@@ -1,4 +1,5 @@
 import { openAiModelInfoSafeDefaults } from "@shared/api"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useProviderConfig } from "@/hooks/useProviderConfig"
@@ -108,9 +109,11 @@ export const XaiProvider = ({ showModelOptions, isPopup, currentMode }: XaiProvi
 						selectedModelId={selectedModelId}
 					/>
 
-					{selectedModelInfo.supportsReasoning === true && (
-						<ReasoningEffortSelector currentMode={currentMode} onEffortChange={handleReasoningEffortChange} />
-					)}
+					{takesReasoningEffort({
+						providerId: PROVIDER_ID,
+						modelId: selectedModelId,
+						supportsReasoning: selectedModelInfo.supportsReasoning,
+					}) && <ReasoningEffortSelector currentMode={currentMode} onEffortChange={handleReasoningEffortChange} />}
 
 					<ModelInfoView
 						hideUsageCost={hideUsageCost}

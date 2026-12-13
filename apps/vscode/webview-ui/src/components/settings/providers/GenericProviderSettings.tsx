@@ -1,3 +1,4 @@
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { type ProviderId } from "@/context/ExtensionStateContext"
 import { useProviderConfig } from "@/hooks/useProviderConfig"
@@ -105,7 +106,11 @@ export const GenericProviderSettings = ({
 						selectedModel={selectedModel}
 					/>
 
-					{selectedModel.modelInfo.supportsReasoning === true && (
+					{takesReasoningEffort({
+						providerId: providerId,
+						modelId: selectedModel.modelId,
+						supportsReasoning: selectedModel.modelInfo.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							onEffortChange={(effort) => {

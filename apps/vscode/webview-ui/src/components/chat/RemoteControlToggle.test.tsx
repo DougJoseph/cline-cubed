@@ -126,6 +126,46 @@ async function pair() {
 	await waitFor(() => expect(byTestId("remote-control-pairing-popover")).not.toBeNull())
 }
 
+describe("Remote Control popover — the power row follows this window's relay link", () => {
+	const original = { ...extensionState.remoteControl }
+	afterEach(() => {
+		Object.assign(extensionState.remoteControl, original)
+	})
+
+	it("reads On when the link is connected", async () => {
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(screen.getByTestId("remote-control-state").textContent).toBe("On")
+	})
+
+	it("reads No relay set up, never Off, when the mode is on with nothing to connect to", async () => {
+		Object.assign(extensionState.remoteControl, { state: "disconnected", enabled: true, relayState: "", relayHost: "" })
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(screen.getByTestId("remote-control-state").textContent).toBe("No relay set up")
+	})
+
+	it("reads Off when the mode is off", async () => {
+		Object.assign(extensionState.remoteControl, { state: "disconnected", enabled: false, relayState: "" })
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(screen.getByTestId("remote-control-state").textContent).toBe("Off")
+	})
+
+	it("reads Failed when the link has failed", async () => {
+		Object.assign(extensionState.remoteControl, {
+			state: "failed",
+			enabled: true,
+			error: "relay_unreachable: fetch failed",
+			relayState: "failed",
+			relayError: "relay_unreachable: fetch failed",
+		})
+		render(<RemoteControlToggle />)
+		await openPopover()
+		expect(screen.getByTestId("remote-control-state").textContent).toBe("Failed")
+	})
+})
+
 describe("Remote Control popover — pairing a device", () => {
 	beforeEach(() => {
 		pairedDevices = [{ id: "a1b2c3d4e5f60708", name: "iPhone", createdAt: 1, lastUsedAt: 1, lastSeenAt: 1 }]

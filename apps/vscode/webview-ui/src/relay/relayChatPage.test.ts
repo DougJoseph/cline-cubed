@@ -465,9 +465,13 @@ describe("relay chat page — the chat's name and renaming it", () => {
 		expect(document.querySelector(".chat-link")).toBeNull()
 		input.value = "Shorter"
 		form.requestSubmit()
-		await vi.waitFor(() => expect(posted).toHaveLength(1), { timeout: 4000 })
-		expect(posted[0].route).toBe("session/chat-77/inbound")
-		expect(posted[0].events).toMatchObject([{ kind: "rename", payload: { name: "Shorter" } }])
+		// The chat is not open, so the rename goes to both of its queues: its own, and the second queue a
+		// window on 4.1.38 or later reads.
+		await vi.waitFor(() => expect(posted).toHaveLength(2), { timeout: 4000 })
+		expect(posted.map((post) => post.route).sort()).toEqual(["session/chat-77-phone/inbound", "session/chat-77/inbound"])
+		for (const post of posted) {
+			expect(post.events).toMatchObject([{ kind: "rename", payload: { name: "Shorter" } }])
+		}
 		expect(window.location.hash).toBe("")
 	})
 

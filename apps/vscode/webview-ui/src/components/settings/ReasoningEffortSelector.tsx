@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@shared/reasoning-effort-support"
 import { isOpenaiReasoningEffort, Mode, OPENAI_REASONING_EFFORT_OPTIONS, OpenaiReasoningEffort } from "@shared/storage/types"
 import { reasoningEffortFromThinkingBudget } from "@shared/utils/reasoning-support"
 import { memo } from "react"
@@ -64,7 +65,7 @@ const ReasoningEffortSelector = ({
 				<SelectContent>
 					{allowedEfforts.map((effort) => (
 						<SelectItem key={effort} value={effort}>
-							{effort.charAt(0).toUpperCase() + effort.slice(1)}
+							{reasoningEffortLabel(effort)}
 						</SelectItem>
 					))}
 				</SelectContent>

@@ -3,6 +3,7 @@ import { CLINE_RECOMMENDED_MODELS_FALLBACK } from "@shared/cline/recommended-mod
 import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
 import { type ClineRecommendedModel, ClineRecommendedModelsResponse } from "@shared/proto/cline/models"
 import { fromProtobufModelInfo } from "@shared/proto-conversions/models/typeConversion"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import type { Mode } from "@shared/storage/types"
 import { isClaudeOpusAdaptiveThinkingModel, resolveClaudeOpusAdaptiveThinking } from "@shared/utils/reasoning-support"
 import { VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
@@ -405,8 +406,13 @@ const ClineModelPicker: React.FC<ClineModelPickerProps> = ({ isPopup, currentMod
 	// Show reasoning effort selector for all models that support reasoning,
 	// using the SDK catalog's supportsReasoning capability flag.
 	const showReasoningEffort = useMemo(
-		() => showAdaptiveThinkingEffort || selectedModelInfo?.supportsReasoning === true,
-		[showAdaptiveThinkingEffort, selectedModelInfo?.supportsReasoning],
+		() =>
+			takesReasoningEffort({
+				providerId: "cline",
+				modelId: selectedModelId,
+				supportsReasoning: selectedModelInfo?.supportsReasoning,
+			}),
+		[selectedModelId, selectedModelInfo?.supportsReasoning],
 	)
 
 	return (
@@ -564,7 +570,7 @@ const ClineModelPicker: React.FC<ClineModelPickerProps> = ({ isPopup, currentMod
 							defaultEffort={showAdaptiveThinkingEffort ? adaptiveThinkingDefaultEffort : "medium"}
 							description={
 								showAdaptiveThinkingEffort
-									? "Use None to disable adaptive thinking. Higher effort increases response detail and token usage."
+									? "Use No Effort to disable adaptive thinking. Higher effort increases response detail and token usage."
 									: undefined
 							}
 							label={showAdaptiveThinkingEffort ? "Adaptive Thinking" : undefined}

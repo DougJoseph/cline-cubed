@@ -8,6 +8,7 @@ import { AutoApprovalSettings } from "./AutoApprovalSettings"
 import { ApiConfiguration } from "./api"
 import { BrowserSettings } from "./BrowserSettings"
 import { ClineFeatureSetting } from "./ClineFeatureSetting"
+import type { ChatModeState } from "./chat-modes"
 import { BannerCardData } from "./cline/banner"
 import { ClineRulesToggles } from "./cline-rules"
 import { HistoryItem } from "./HistoryItem"
@@ -128,7 +129,13 @@ export interface ExtensionState {
 	preferredLanguage?: string
 	/** Cline Cubed: where a new chat session opens ("secondarySidebar" | "editor"). */
 	newChatLocation?: NewChatLocation
+	/**
+	 * Cline Cubed: Plan or Act for the chat this snapshot is for — each chat has its own, and so do
+	 * its five auto-approve options in `autoApprovalSettings`. With no chat, the new-chat mode.
+	 */
 	mode: Mode
+	/** Cline Cubed: the mode a new chat starts with — the one most recently chosen in any chat. */
+	chatModeDefault?: ChatModeState
 	clineMessages: ClineMessage[]
 	/** Cline Cubed: set on a snapshot for a chat whose conversation is being LOADED (a restore
 	 *  after reload, or a slow open from History). Such a snapshot OMITS the conversation

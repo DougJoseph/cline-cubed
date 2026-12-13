@@ -85,7 +85,11 @@ export async function newTask(controller: Controller, request: NewTaskRequest): 
 			images: request.images,
 			apiConfiguration: controller.stateManager.getApiConfiguration(),
 			providerConfigStore: controller.getProviderConfigStore(),
-			mode: controller.stateManager.getGlobalSettingsKey("mode"),
+			// The chat about to start: the mode its panel chose, else the mode a new chat starts with.
+			mode:
+				filteredTaskSettings.mode === "plan" || filteredTaskSettings.mode === "act"
+					? filteredTaskSettings.mode
+					: controller.getNewChatModeState().mode,
 			debugEnabled: controller.stateManager.getGlobalSettingsKey("debugLoggingEnabled"),
 		})
 	} catch (error) {

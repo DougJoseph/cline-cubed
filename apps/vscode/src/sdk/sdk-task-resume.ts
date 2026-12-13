@@ -32,6 +32,8 @@ export interface PrepareTaskResumeStartDeps {
 	getWorkspaceRoot: () => Promise<string>
 	createTempSessionHost: () => Promise<SdkSessionHost>
 	loadInitialMessages: (sessionHost: SdkSessionHost, taskId: string) => Promise<unknown[] | undefined>
+	/** Cline Cubed: the chat's own mode, read from its record if not yet held. Absent: the stored mode. */
+	loadChatMode?: (sessionId: string) => Promise<Mode>
 }
 
 /**
@@ -46,7 +48,7 @@ export async function prepareTaskResumeStartInput(
 	const historyItem = await deps.taskHistory.findHistoryItem(taskId)
 	const cwd = historyItem?.cwdOnTaskInitialization ?? (await deps.getWorkspaceRoot())
 
-	const modeValue = deps.stateManager.getGlobalSettingsKey("mode")
+	const modeValue = deps.loadChatMode ? await deps.loadChatMode(taskId) : deps.stateManager.getGlobalSettingsKey("mode")
 	const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
 	const config = await deps.sessionConfigBuilder.build({ cwd, mode })
 	config.sessionId = taskId

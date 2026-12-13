@@ -8,7 +8,10 @@ import { Controller } from ".."
  * Toggles between Plan and Act modes
  * @param controller The controller instance
  * @param request The request containing the chat settings and optional chat content
- * @returns An empty response
+ * @returns Whether the typed message was sent
+ *
+ * Cline Cubed: each chat has its own mode. `taskId` names the chat to switch; without it, only the
+ * mode a new chat starts with is set (a panel with no chat yet), and no chat is switched.
  */
 export async function togglePlanActModeProto(controller: Controller, request: TogglePlanActModeRequest): Promise<Boolean> {
 	try {
@@ -22,8 +25,12 @@ export async function togglePlanActModeProto(controller: Controller, request: To
 		}
 		const chatContent = request.chatContent
 
-		// Call the existing controller implementation
-		const sentMessage = await controller.togglePlanActMode(mode, chatContent)
+		const taskId = request.taskId?.trim()
+		if (!taskId) {
+			await controller.setNewChatModeState({ ...controller.getNewChatModeState(), mode })
+			return Boolean.create({ value: false })
+		}
+		const sentMessage = await controller.togglePlanActMode(mode, chatContent, taskId)
 
 		return Boolean.create({
 			value: sentMessage,

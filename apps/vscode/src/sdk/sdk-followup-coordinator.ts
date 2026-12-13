@@ -40,6 +40,8 @@ export function followUpPrompt(prompt?: string, images?: string[], files?: strin
 }
 
 export interface SdkFollowupCoordinatorOptions {
+	/** Cline Cubed: the chat's own mode, read from its record if not yet held (for a resume). */
+	loadChatMode?: (sessionId: string) => Promise<Mode>
 	stateManager: StateManager
 	interactions: SdkInteractionCoordinator
 	sessions: SdkSessionLifecycle

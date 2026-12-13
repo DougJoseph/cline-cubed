@@ -55,8 +55,11 @@ receives raw image bytes.
   per chat.
 - **A suggested reply when the agent asks for your go** — the empty box offers a one-line "yes, …"
   reply; Tab puts it in the box, and nothing is sent on its own.
+- **A mode for each chat** — a button beside Send names the chat's mode (Manual, Accept edits,
+  Plan, Full auto) and holds its Auto-approve options and reasoning effort. Each chat keeps its own
+  mode, and Shift+Tab steps through them.
 - **Remote control from your phone** — share a chat, pair a phone or another browser with a QR
-  code, and read along, send messages and images, answer the model's questions with a tap, approve or deny commands, and change Auto-approve
+  code, and read along, send messages and images, answer the model's questions with a tap, approve or deny commands, and change a chat's mode
   from anywhere, through a relay you host yourself. The chat keeps running on your machine. Your
   shared chats are grouped by computer, and you can search them, start a new chat from the phone,
   and see every connected computer under Devices.
@@ -72,7 +75,8 @@ receives raw image bytes.
   keeps its own provider, model, API key, and reasoning effort.
 - **New feature: My Profiles.** Name and save a complete model setup (provider, base URL, model,
   context window, max output, temperature, reasoning and image settings) and switch to it in one step,
-  from the top of the API Configuration settings or from the composer, beside the model name. Before
+  from the top of the API Configuration settings or from the composer, by clicking the profile name
+  under the message box. Before
   this new feature, two models served from the same provider would overwrite each other's settings.
   Even an already-opened chat can be switched to a whole new setup before its next message. A pencil
   renames a profile and an × deletes it.
@@ -238,6 +242,45 @@ When the agent ends a reply by asking for consent ("Should I write the tests?") 
 
 The suggestion belongs to its chat and stays through a window reload until you send a message there or answer the question. It shows only while the box is empty and the chat is waiting for you. Your model bundles the suggestion into its main response in the turn, and Settings → Features → **Suggest a consent reply** turns it off.
 
+## A mode for each chat
+
+The button beside **Send** shows the chat's mode, with its icon. Click it to choose another:
+
+- **Manual** reads files and fetches web pages, and asks before edits, commands and MCP tools.
+- **Accept edits** also edits project files without asking, and asks before commands and MCP tools.
+- **Plan** is Plan mode, which works as it does in stock Cline: the model explores and presents a plan before editing.
+- **Full auto** runs every command, edit and MCP tool without asking. Every command runs, with no
+  check of what it does, so choose it only for work you would let run unattended.
+
+Below the modes, the five Auto-approve options (read files, edit files, run commands, fetch web
+content, use MCP servers) are a row of icons; click one to turn it on or off. A combination that
+matches none of the modes shows as **Custom**. Choosing Manual, Accept edits or Full auto in Plan
+switches the chat to Act, and a plan the model has presented carries on into Act.
+
+**Each chat keeps its own mode.** One chat can be in Plan while another runs in Full auto. A chat
+keeps its mode after a window reload and when you reopen it from history. A new chat starts with the
+mode you most recently chose in any chat.
+
+**Effort.** When the chat's model takes a reasoning effort, the popup has an Effort row: the level
+beside the word, as "Effort (Medium)", and a dot for each level that model allows; click a dot, or use
+the arrow keys, to change it. It sets the reasoning effort on the current mode's tab in Settings (Plan or
+Act), so the popup and Settings always agree.
+
+**Shift+Tab** in the message box steps through Manual, Accept edits, Plan and Full auto. With a slash
+or @ menu open, Tab and Shift+Tab pick from the menu instead. The Plan/Act keyboard shortcut still
+works.
+
+**The profile name.** The button left of the mode button shows your active profile's name and its
+effort, such as "Qwen Flash High", with "(edited)" after the name when the profile has changed since
+you saved it. With no active profile it shows the model's name, and a model that takes no effort shows
+the name alone. Rest the pointer on it to see the model's name; click it to switch profile.
+
+**Send** is the square button at the right end of the row.
+
+**On your phone**, a round button beside Send, inside the message box on the Remote Control page,
+shows the chat's mode icon. Tap it for the same modes, the five Auto-approve switches, and the effort levels when the chat's model
+takes one. A change on the phone shows in VS Code at once, and a change in VS Code shows on the phone.
+
 ## Remote control from your phone
 
 Keep a chat going when you step away from your desk. Your machine keeps running the chat; your
@@ -330,8 +373,8 @@ down, and the errors the Remote Control page met on each device.
 **On your phone**, the relay's own page lists your shared chats and opens each one with its messages
 in order. A long chat opens at its latest 30 messages, and earlier ones load as you scroll up, back to
 "Start of chat". To get a whole chat at once, choose **Load the whole chat** in its ··· menu; that phone
-remembers the choice. From there you can send a message, answer a question from the model by tapping one of its choices, approve or deny a command that is waiting, switch
-Auto-approve choices, rename the chat, watch its context fill up, and compact it when it is the chat
+remembers the choice. From there you can send a message, answer a question from the model by tapping one of its choices, approve or deny a command that is waiting, change
+the chat's mode, its Auto-approve choices and its effort, rename the chat, watch its context fill up, and compact it when it is the chat
 open in VS Code. Each message shows the time it was sent; rest the pointer on it, or tap it, to see
 the full date with seconds. When the model asks for your go, the page's empty message box offers the suggested
 reply too: tap **Tab**, or press the Tab key on a desktop browser, to put it in the box. Tap **+**
@@ -357,6 +400,11 @@ computer with Cline Cubed connected and that computer's folders; tap a folder to
 there. **+ Add device** shows how to connect another computer. Each VS Code window has a setting in
 the Remote Control UX, **Let your phone start new chats here**, on by default; with it off, that
 window is not listed and the phone cannot start chats in it.
+
+**Every window connects.** Each VS Code window with Remote Control on connects to the relay, on any
+number of computers. A shared chat is answered by one window: the one it was shared from, or the one
+it was most recently opened in. Turning Remote Control on or off in one window does the same in the
+other windows on that computer.
 
 **Which device sent it.** In VS Code's chat, a message sent from a paired device shows a small icon
 of that device beside its time. Rest the pointer on the time or the icon to see the full date and
@@ -445,7 +493,8 @@ a value you type is stored and sent.
 
 **New feature: My Profiles.** Name and save a complete model setup (provider, base URL, model,
 context window, max output, temperature, reasoning and image settings) and switch to it in one step,
-from the top of the API Configuration settings or from the composer, beside the model name. Before
+from the top of the API Configuration settings or from the composer, by clicking the profile name
+under the message box. Before
 this new feature, two models served from the same provider would overwrite each other's settings.
 Even an already-opened chat can be switched to a whole new setup before its next message. A pencil
 renames a profile and an × deletes it.

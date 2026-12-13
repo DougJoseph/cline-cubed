@@ -29,44 +29,60 @@ type MockController = any
 describe("togglePlanActModeProto", () => {
 	let mockController: MockController
 	let toggleSpy: ReturnType<typeof vi.fn>
+	let setNewChatSpy: ReturnType<typeof vi.fn>
 
 	beforeEach(() => {
 		toggleSpy = vi.fn()
+		setNewChatSpy = vi.fn()
 		mockController = {
 			togglePlanActMode: toggleSpy,
+			getNewChatModeState: () => ({ mode: "act", actions: { readFiles: true } }),
+			setNewChatModeState: setNewChatSpy,
 		}
+	})
+
+	it("without a task id, sets only the mode a new chat starts with", async () => {
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN })
+
+		const response = await togglePlanActModeProto(mockController, request)
+
+		expect(toggleSpy).not.toHaveBeenCalled()
+		expect(setNewChatSpy).toHaveBeenCalledWith({ mode: "plan", actions: { readFiles: true } })
+		expect(response.value).toBe(false)
 	})
 
 	it("decodes PLAN mode and passes it to the controller", async () => {
 		toggleSpy.mockResolvedValue(false)
-		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN })
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN, taskId: "task-1" })
 
 		await togglePlanActModeProto(mockController, request)
 
-		expect(toggleSpy).toHaveBeenCalledWith("plan", undefined)
+		expect(toggleSpy).toHaveBeenCalledWith("plan", undefined, "task-1")
 	})
 
 	it("decodes ACT mode and passes it to the controller", async () => {
 		toggleSpy.mockResolvedValue(false)
-		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.ACT })
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.ACT, taskId: "task-1" })
 
 		await togglePlanActModeProto(mockController, request)
 
-		expect(toggleSpy).toHaveBeenCalledWith("act", undefined)
+		expect(toggleSpy).toHaveBeenCalledWith("act", undefined, "task-1")
 	})
 
 	it("passes chatContent through to the controller", async () => {
 		toggleSpy.mockResolvedValue(false)
 		const request = TogglePlanActModeRequest.create({
 			mode: PlanActMode.ACT,
+			taskId: "task-1",
 			chatContent: { message: "hello", images: ["img.png"], files: ["a.txt"] },
 		})
 
 		await togglePlanActModeProto(mockController, request)
 
 		expect(toggleSpy).toHaveBeenCalledTimes(1)
-		const [mode, chatContent] = toggleSpy.mock.calls[0]
+		const [mode, chatContent, taskId] = toggleSpy.mock.calls[0]
 		expect(mode).toBe("act")
+		expect(taskId).toBe("task-1")
 		expect(chatContent).toMatchObject({
 			message: "hello",
 			images: ["img.png"],
@@ -76,7 +92,7 @@ describe("togglePlanActModeProto", () => {
 
 	it("returns a Boolean proto reflecting controller.togglePlanActMode's return value (false)", async () => {
 		toggleSpy.mockResolvedValue(false)
-		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN })
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN, taskId: "task-1" })
 
 		const response = await togglePlanActModeProto(mockController, request)
 
@@ -87,7 +103,7 @@ describe("togglePlanActModeProto", () => {
 		// Some SDK flows may return true if they consumed chat content as a message.
 		// The proto handler must pass that through verbatim to the webview.
 		toggleSpy.mockResolvedValue(true)
-		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN })
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.PLAN, taskId: "task-1" })
 
 		const response = await togglePlanActModeProto(mockController, request)
 
@@ -96,7 +112,7 @@ describe("togglePlanActModeProto", () => {
 
 	it("throws on invalid mode values", async () => {
 		// Create a request with an unknown enum value (simulating a future proto variant).
-		const request = TogglePlanActModeRequest.create({ mode: 999 as PlanActMode })
+		const request = TogglePlanActModeRequest.create({ mode: 999 as PlanActMode, taskId: "task-1" })
 
 		await expect(togglePlanActModeProto(mockController, request)).rejects.toThrow("Invalid mode value")
 		expect(toggleSpy).not.toHaveBeenCalled()
@@ -104,7 +120,7 @@ describe("togglePlanActModeProto", () => {
 
 	it("propagates errors from controller.togglePlanActMode", async () => {
 		toggleSpy.mockRejectedValue(new Error("oops"))
-		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.ACT })
+		const request = TogglePlanActModeRequest.create({ mode: PlanActMode.ACT, taskId: "task-1" })
 
 		await expect(togglePlanActModeProto(mockController, request)).rejects.toThrow("oops")
 	})

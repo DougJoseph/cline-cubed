@@ -1,5 +1,6 @@
 import type { AgentEvent, CoreSessionEvent } from "@cline/core"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
+import type { Mode } from "@shared/storage/types"
 import { refreshClineRecommendedModels } from "@/core/controller/models/refreshClineRecommendedModels"
 import type { StateManager } from "@/core/storage/StateManager"
 import { CLINE_RECOMMENDED_MODELS_FALLBACK } from "@/shared/cline/recommended-models"
@@ -22,6 +23,8 @@ function normalizeModelId(modelId: string): string {
 type AgentFailureTelemetry = Pick<ProviderFailureTelemetry, "sessionId" | "error" | "errorType"> | undefined
 
 export interface SdkSessionEventCoordinatorOptions {
+	/** Cline Cubed: Plan or Act for the named chat; each chat has its own. Absent: the stored mode. */
+	getChatMode?: (sessionId: string | undefined) => Mode
 	/**
 	 * Cline Cubed: the translator belonging to a session. Chats stream side by side, and the
 	 * translator holds single-stream bookkeeping, so each session translates through its own.
@@ -98,7 +101,7 @@ export class SdkSessionEventCoordinator {
 			this.options.sessions.setRunning(true, sessionId)
 			this.options.setTurnPhase?.(PROVIDER_FAILURE_PHASE.STREAMING, undefined, sessionId)
 		}
-		const zeroCostPromise = this.zeroCostForFreeClineModel(result)
+		const zeroCostPromise = this.zeroCostForFreeClineModel(result, sessionId)
 		if (zeroCostPromise) {
 			await zeroCostPromise
 		}
@@ -246,7 +249,7 @@ export class SdkSessionEventCoordinator {
 			})
 	}
 
-	private zeroCostForFreeClineModel(result: TranslationResult): Promise<void> | undefined {
+	private zeroCostForFreeClineModel(result: TranslationResult, sessionId: string): Promise<void> | undefined {
 		const hasUsageCost = typeof result.usage?.totalCost === "number" && result.usage.totalCost !== 0
 		const hasMessageCost = result.messages.some((message) => {
 			if (message.type !== "say" || message.say !== "api_req_started" || !message.text) {
@@ -265,7 +268,7 @@ export class SdkSessionEventCoordinator {
 		}
 
 		return (async () => {
-			if (!(await this.isCurrentClineModelFree())) {
+			if (!(await this.isCurrentClineModelFree(sessionId))) {
 				return
 			}
 
@@ -293,7 +296,7 @@ export class SdkSessionEventCoordinator {
 		})()
 	}
 
-	private async isCurrentClineModelFree(): Promise<boolean> {
+	private async isCurrentClineModelFree(sessionId: string): Promise<boolean> {
 		if (this.options.isClineFreeModel) {
 			return this.options.isClineFreeModel()
 		}
@@ -305,14 +308,14 @@ export class SdkSessionEventCoordinator {
 
 		try {
 			const apiConfig = stateManager.getApiConfiguration()
-			const mode = stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+			const mode = this.modeFor(sessionId)
 			const provider = mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
 			// Free models are also selectable on ClinePass — they ride usage billing at $0
 			if (!isClineManagedProvider(provider)) {
 				return false
 			}
 
-			const modelId = this.getCurrentClineModelId()
+			const modelId = this.getCurrentClineModelId(sessionId)
 			if (!modelId) {
 				return false
 			}
@@ -325,7 +328,7 @@ export class SdkSessionEventCoordinator {
 			return resolvedFreeIds.includes(normalizedModelId)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to check Cline free model list:", error)
-			const modelId = this.getCurrentClineModelId()
+			const modelId = this.getCurrentClineModelId(sessionId)
 			if (!modelId) {
 				return false
 			}
@@ -334,13 +337,21 @@ export class SdkSessionEventCoordinator {
 		}
 	}
 
-	private getCurrentClineModelId(): string | undefined {
+	/** Plan or Act for the chat; each chat has its own. */
+	private modeFor(sessionId: string): Mode {
+		if (this.options.getChatMode) {
+			return this.options.getChatMode(sessionId)
+		}
+		return this.options.stateManager?.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+	}
+
+	private getCurrentClineModelId(sessionId: string): string | undefined {
 		const stateManager = this.options.stateManager
 		if (!stateManager) {
 			return undefined
 		}
 		const apiConfig = stateManager.getApiConfiguration()
-		const mode = stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+		const mode = this.modeFor(sessionId)
 		const provider = mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
 		if (provider === "cline-pass") {
 			return mode === "plan" ? apiConfig.planModeClinePassModelId : apiConfig.actModeClinePassModelId

@@ -90,16 +90,16 @@ export function mainModelDescribesInReply(input: {
 }
 
 /** Whether the main model describes the chat's pictures in its reply, from the current settings. */
-export function describesInReplyNow(stateManager: StateManager, providerConfigStore?: ProviderConfigStore): boolean {
+export function describesInReplyNow(
+	stateManager: StateManager,
+	providerConfigStore?: ProviderConfigStore,
+	mode: Mode = currentMode(stateManager),
+): boolean {
 	return mainModelDescribesInReply({
 		earlierImages: stateManager.getGlobalSettingsKey("earlierImages") ?? "pictures",
 		order: stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst",
 		imageModeSet: resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore) !== undefined,
-		mainModelSeesImages: activeModelImageSupport(
-			stateManager.getApiConfiguration(),
-			providerConfigStore,
-			currentMode(stateManager),
-		),
+		mainModelSeesImages: activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, mode),
 	})
 }
 
@@ -108,8 +108,11 @@ export interface ImageDescriptionsExtensionOptions {
 	providerConfigStore?: ProviderConfigStore
 	/** Shows a notice in one chat. */
 	emitNotice: (text: string, sessionId: string | undefined) => void
+	/** Cline Cubed: Plan or Act for the chat this session belongs to (each chat has its own). */
+	mode?: Mode
 }
 
+/** The stored mode; used where no chat's own mode was given. */
 function currentMode(stateManager: StateManager): Mode {
 	return stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
 }
@@ -118,8 +121,8 @@ function currentMode(stateManager: StateManager): Mode {
  * The separate describing request to the main model, now used only for an image that cannot go to
  * it as a picture (over the limits). Cline Cubed: it follows the main model's own reasoning setting.
  */
-async function describeWithMainModel(stateManager: StateManager, image: ImageBlock): Promise<string> {
-	const handler = buildApiHandler(stateManager.getApiConfiguration(), currentMode(stateManager))
+async function describeWithMainModel(stateManager: StateManager, mode: Mode, image: ImageBlock): Promise<string> {
+	const handler = buildApiHandler(stateManager.getApiConfiguration(), mode)
 	let answer = ""
 	let failure: string | undefined
 	for await (const chunk of handler.createMessage(CARRIED_IMAGE_DESCRIPTION_PROMPT, [
@@ -149,15 +152,15 @@ export function createImageDescriptionsExtension(
 	options: ImageDescriptionsExtensionOptions,
 ): NonNullable<CoreSessionConfig["extensions"]>[number] {
 	const { stateManager, providerConfigStore } = options
+	const chatMode = (): Mode => options.mode ?? currentMode(stateManager)
 	let descriptions: ImageDescriptions | undefined
 
 	const describe = createImageDescriber({
 		order: () => stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst",
 		imageMode: () => resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore),
-		mainModelSeesImages: () =>
-			activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, currentMode(stateManager)),
+		mainModelSeesImages: () => activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, chatMode()),
 		mainModelName: () =>
-			resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), currentMode(stateManager)) ?? "unknown",
+			resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), chatMode()) ?? "unknown",
 		describeWithImageMode: async (image) => {
 			const imageMode = resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore)
 			if (!imageMode) {
@@ -170,10 +173,10 @@ export function createImageDescriptionsExtension(
 				prompt: CARRIED_IMAGE_DESCRIPTION_PROMPT,
 			})
 		},
-		describeWithMainModel: (image) => describeWithMainModel(stateManager, image),
+		describeWithMainModel: (image) => describeWithMainModel(stateManager, chatMode(), image),
 	})
 
-	const describesInReply = (): boolean => describesInReplyNow(stateManager, providerConfigStore)
+	const describesInReply = (): boolean => describesInReplyNow(stateManager, providerConfigStore, chatMode())
 
 	return {
 		name: "cline-image-descriptions",
@@ -185,10 +188,7 @@ export function createImageDescriptionsExtension(
 					const found = extractImageDescriptions(result.outputText ?? "")
 					if (found.size > 0) {
 						const name =
-							resolveActiveModelIdFromApiConfiguration(
-								stateManager.getApiConfiguration(),
-								currentMode(stateManager),
-							) ?? "unknown"
+							resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), chatMode()) ?? "unknown"
 						descriptions?.applyReplyDescriptions(found, `the main model (${name})`)
 					}
 				}

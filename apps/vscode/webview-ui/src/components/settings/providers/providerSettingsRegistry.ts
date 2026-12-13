@@ -126,6 +126,19 @@ export function isKnownGenericProvider(providerId: string): boolean {
 	return providerId in GENERIC_PROVIDER_PRESENTATION_OVERRIDES || providerId in FALLBACK_GENERIC_PROVIDER_NAMES
 }
 
+/** Every provider id with a curated generic form, and every one with its own settings page. */
+export function providerSettingsIds(): { generic: string[]; custom: string[] } {
+	return {
+		generic: [
+			...new Set([
+				...Object.keys(GENERIC_PROVIDER_PRESENTATION_OVERRIDES),
+				...Object.keys(FALLBACK_GENERIC_PROVIDER_NAMES),
+			]),
+		],
+		custom: [...CUSTOM_PROVIDER_SETTINGS_IDS],
+	}
+}
+
 export function isGenericProviderListing(listing: ProviderListing | undefined): listing is ProviderListing {
 	if (!listing) {
 		return false

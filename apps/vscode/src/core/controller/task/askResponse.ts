@@ -79,7 +79,7 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 				images: request.images ?? [],
 				apiConfiguration: controller.stateManager.getApiConfiguration(),
 				providerConfigStore: controller.getProviderConfigStore(),
-				mode: controller.stateManager.getGlobalSettingsKey("mode"),
+				mode: controller.getChatModeState(targetSessionId || task.taskId).mode,
 				debugEnabled: controller.stateManager.getGlobalSettingsKey("debugLoggingEnabled"),
 				sessionId: targetSessionId || task.taskId,
 			})

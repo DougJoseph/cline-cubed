@@ -1,4 +1,5 @@
 import { UpdateApiConfigurationRequestNew } from "@shared/proto/index.cline"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { VSCodeDropdown, VSCodeOption } from "@vscode/webview-ui-toolkit/react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -112,7 +113,11 @@ export const MoonshotProvider = ({ showModelOptions, isPopup, currentMode }: Moo
 						selectedModelId={selectedModelId}
 					/>
 
-					{selectedModelInfo.supportsReasoning === true && (
+					{takesReasoningEffort({
+						providerId: "moonshot",
+						modelId: selectedModelId,
+						supportsReasoning: selectedModelInfo.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							onEffortChange={(effort) => {

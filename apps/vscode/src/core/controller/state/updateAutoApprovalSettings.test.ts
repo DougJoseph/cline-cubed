@@ -1,117 +1,68 @@
 import assert from "node:assert/strict"
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
+import type { ChatModeState } from "@shared/chat-modes"
 import { AutoApprovalSettingsRequest } from "@shared/proto/cline/state"
 import { describe, it, vi } from "vitest"
 import type { Controller } from ".."
 import { updateAutoApprovalSettings } from "./updateAutoApprovalSettings"
 
-function makeController(currentSettings = DEFAULT_AUTO_APPROVAL_SETTINGS, taskId?: string) {
+const ACTIONS_OFF = { readFiles: false, editFiles: false, executeSafeCommands: false, useBrowser: false, useMcp: false }
+
+function makeController(stored = DEFAULT_AUTO_APPROVAL_SETTINGS) {
+	const chats = new Map<string, ChatModeState>([["task-1", { mode: "plan", actions: { ...ACTIONS_OFF } }]])
+	let newChat: ChatModeState = { mode: "act", actions: { ...ACTIONS_OFF, readFiles: true } }
 	const controller = {
-		task: taskId ? { taskId } : undefined,
-		// The real applyToLiveTasks covers every live proxy plus the focused one; this double
-		// has no session map, so the focused task is the whole set.
-		applyToLiveTasks: vi.fn((fn: (task: { taskId: string }) => void) => {
-			if (controller.task) {
-				fn(controller.task)
-			}
+		getChatModeState: vi.fn((id: string) => chats.get(id)),
+		getNewChatModeState: vi.fn(() => newChat),
+		setChatModeState: vi.fn(async (id: string, next: ChatModeState) => {
+			chats.set(id, next)
+			newChat = next
 		}),
-		getStateToPostToWebview: vi.fn(async () => ({
-			autoApprovalSettings: currentSettings,
-		})),
-		postStateToWebview: vi.fn(async () => undefined),
+		setNewChatModeState: vi.fn(async (next: ChatModeState) => {
+			newChat = next
+		}),
 		stateManager: {
+			getGlobalSettingsKey: vi.fn(() => stored),
 			setGlobalState: vi.fn(),
-			setTaskSettings: vi.fn(),
 		},
 	}
-
-	return controller as unknown as Controller & {
-		getStateToPostToWebview: ReturnType<typeof vi.fn>
-		postStateToWebview: ReturnType<typeof vi.fn>
-		stateManager: {
-			setGlobalState: ReturnType<typeof vi.fn>
-			setTaskSettings: ReturnType<typeof vi.fn>
-		}
-	}
+	return { controller: controller as unknown as Controller, fake: controller, chats, newChatState: () => newChat }
 }
 
 describe("updateAutoApprovalSettings", () => {
-	it("updates the active task override when auto-approval settings change", async () => {
-		const currentSettings = {
-			...DEFAULT_AUTO_APPROVAL_SETTINGS,
-			version: 1,
-			actions: {
-				...DEFAULT_AUTO_APPROVAL_SETTINGS.actions,
-				editFiles: false,
-			},
-		}
-		const controller = makeController(currentSettings, "task-1")
+	it("with a task id, changes that chat's options and keeps its mode", async () => {
+		const { controller, fake, chats } = makeController()
 
 		await updateAutoApprovalSettings(
 			controller,
-			AutoApprovalSettingsRequest.create({
-				version: 2,
-				actions: {
-					editFiles: true,
-				},
-			}),
+			AutoApprovalSettingsRequest.create({ taskId: "task-1", actions: { editFiles: true } }),
 		)
 
-		const expectedSettings = {
-			...currentSettings,
-			version: 2,
-			actions: {
-				...currentSettings.actions,
-				editFiles: true,
-			},
-		}
+		assert.equal(fake.setChatModeState.mock.calls.length, 1)
+		assert.deepEqual(chats.get("task-1"), { mode: "plan", actions: { ...ACTIONS_OFF, editFiles: true } })
+		assert.equal(fake.setNewChatModeState.mock.calls.length, 0)
+	})
 
-		assert.deepEqual(controller.stateManager.setGlobalState.mock.calls, [["autoApprovalSettings", expectedSettings]])
-		assert.deepEqual(controller.stateManager.setTaskSettings.mock.calls, [
-			["task-1", "autoApprovalSettings", expectedSettings],
+	it("without a task id, changes only what a new chat starts with", async () => {
+		const { controller, fake, chats, newChatState } = makeController()
+
+		await updateAutoApprovalSettings(controller, AutoApprovalSettingsRequest.create({ actions: { useMcp: true } }))
+
+		assert.equal(fake.setChatModeState.mock.calls.length, 0)
+		assert.deepEqual(newChatState(), { mode: "act", actions: { ...ACTIONS_OFF, readFiles: true, useMcp: true } })
+		assert.deepEqual(chats.get("task-1"), { mode: "plan", actions: { ...ACTIONS_OFF } })
+	})
+
+	it("writes the notification switch to the stored settings only when it changed", async () => {
+		const stored = { ...DEFAULT_AUTO_APPROVAL_SETTINGS, version: 4, enableNotifications: false }
+		const { controller, fake } = makeController(stored)
+
+		await updateAutoApprovalSettings(controller, AutoApprovalSettingsRequest.create({ enableNotifications: false }))
+		assert.equal(fake.stateManager.setGlobalState.mock.calls.length, 0)
+
+		await updateAutoApprovalSettings(controller, AutoApprovalSettingsRequest.create({ enableNotifications: true }))
+		assert.deepEqual(fake.stateManager.setGlobalState.mock.calls, [
+			["autoApprovalSettings", { ...stored, version: 5, enableNotifications: true }],
 		])
-		assert.equal(controller.postStateToWebview.mock.calls.length, 1)
-	})
-
-	it("does not create a task override when no task is active", async () => {
-		const controller = makeController(DEFAULT_AUTO_APPROVAL_SETTINGS)
-
-		await updateAutoApprovalSettings(
-			controller,
-			AutoApprovalSettingsRequest.create({
-				version: DEFAULT_AUTO_APPROVAL_SETTINGS.version + 1,
-				actions: {
-					readFiles: false,
-				},
-			}),
-		)
-
-		assert.equal(controller.stateManager.setGlobalState.mock.calls.length, 1)
-		assert.equal(controller.stateManager.setTaskSettings.mock.calls.length, 0)
-		assert.equal(controller.postStateToWebview.mock.calls.length, 1)
-	})
-
-	it("ignores stale auto-approval settings versions", async () => {
-		const controller = makeController(
-			{
-				...DEFAULT_AUTO_APPROVAL_SETTINGS,
-				version: 3,
-			},
-			"task-1",
-		)
-
-		await updateAutoApprovalSettings(
-			controller,
-			AutoApprovalSettingsRequest.create({
-				version: 3,
-				actions: {
-					readFiles: false,
-				},
-			}),
-		)
-
-		assert.equal(controller.stateManager.setGlobalState.mock.calls.length, 0)
-		assert.equal(controller.stateManager.setTaskSettings.mock.calls.length, 0)
-		assert.equal(controller.postStateToWebview.mock.calls.length, 0)
 	})
 })

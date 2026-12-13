@@ -134,6 +134,7 @@ export class SdkSessionConfigBuilder {
 				stateManager: this.options.stateManager,
 				providerConfigStore: this.options.providerConfigStore,
 				emitNotice,
+				mode: input.mode,
 			}),
 			// Cline Cubed: a suggested consent reply for the chat input after a reply that asks for one.
 			createConsentSuggestionExtension({

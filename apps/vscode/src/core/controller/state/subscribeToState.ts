@@ -49,7 +49,7 @@ export async function subscribeToState(
 		initialState = await controller.getStateToPostToWebview()
 	} else if (surfaceSession === null) {
 		// A new chat: settings and UI state, but no conversation.
-		initialState = withoutConversation(await controller.getStateToPostToWebview())
+		initialState = forNewChatHome(await controller.getStateToPostToWebview())
 	} else {
 		initialState = await controller.getStateToPostToWebview(surfaceSession)
 	}
@@ -71,11 +71,10 @@ export async function subscribeToState(
 }
 
 /**
- * A surface showing the new-chat home needs settings/model/UI state but no conversation.
- * The field list lives in shared/conversation-snapshot.ts — the single source for the
- * three-answer wire contract; deleting the keys (rather than sending empty ones) lets the
- * webview leave whatever it is displaying alone. The home form also drops the loading flag:
- * a surface on the Home is not waiting for anything.
+ * Settings/model/UI state with no conversation: the form a surface gets when the snapshot was not
+ * built for the chat it shows. The field list lives in shared/conversation-snapshot.ts — the
+ * single source for the three-answer wire contract; deleting the keys (rather than sending empty
+ * ones) lets the webview leave whatever it is displaying alone. It also drops the loading flag.
  */
 function withoutConversation(state: ExtensionState): Partial<ExtensionState> {
 	const copy: Record<string, unknown> = { ...state }
@@ -83,7 +82,32 @@ function withoutConversation(state: ExtensionState): Partial<ExtensionState> {
 		delete copy[field]
 	}
 	delete copy.conversationLoading
+	// Cline Cubed: each chat has its own mode, so a snapshot built for another chat's sake carries
+	// none; the receiving surface keeps the mode it shows.
+	delete copy.mode
+	delete copy.autoApprovalSettings
 	return copy as Partial<ExtensionState>
+}
+
+/**
+ * Cline Cubed: the snapshot for a surface on the new-chat home — no conversation, and the mode a
+ * new chat starts with (the one most recently chosen in any chat), not the mode of the chat the
+ * snapshot was built for.
+ */
+function forNewChatHome(state: ExtensionState): Partial<ExtensionState> {
+	const home = withoutConversation(state)
+	const chatMode = state.chatModeDefault
+	if (chatMode) {
+		home.mode = chatMode.mode
+		home.autoApprovalSettings = {
+			...state.autoApprovalSettings,
+			actions: { ...state.autoApprovalSettings.actions, ...chatMode.actions },
+		}
+	} else {
+		home.mode = state.mode
+		home.autoApprovalSettings = state.autoApprovalSettings
+	}
+	return home
 }
 
 /**
@@ -97,7 +121,8 @@ function withoutConversation(state: ExtensionState): Partial<ExtensionState> {
  *   blanks, overwrites or rebuilds another.
  * - When `sessionId` is omitted the update is not tied to a particular chat, so every surface is
  *   served its own session's snapshot, built with `buildForSession`.
- * - A surface on the new-chat home gets the snapshot with conversation fields omitted.
+ * - A surface on the new-chat home gets the snapshot with conversation fields omitted, and the
+ *   mode a new chat starts with.
  * - A surface whose session cannot be built (`buildForSession` returns null — the session is not
  *   resident) ALSO gets the conversation-omitted snapshot, so it keeps what it is displaying.
  * - Without a `buildForSession`, a surface bound to a different session gets the
@@ -129,6 +154,7 @@ export async function sendStateUpdate(
 	recordStateSizeTelemetry(Buffer.byteLength(defaultJson, "utf8"))
 
 	let homeJson: string | undefined
+	let leaveAloneJson: string | undefined
 	const perSessionJson = new Map<string, string | undefined>()
 	if (sessionId !== undefined) {
 		perSessionJson.set(sessionId, defaultJson)
@@ -151,7 +177,7 @@ export async function sendStateUpdate(
 			payload = defaultJson
 		} else if (surfaceSession === null) {
 			// Showing the new-chat home.
-			homeJson ??= serialize(withoutConversation(state))
+			homeJson ??= serialize(forNewChatHome(state))
 			payload = homeJson
 		} else if (perSessionJson.has(surfaceSession)) {
 			payload = perSessionJson.get(surfaceSession)
@@ -162,8 +188,8 @@ export async function sendStateUpdate(
 			try {
 				const built = await buildForSession(surfaceSession)
 				if (built === null) {
-					homeJson ??= serialize(withoutConversation(state))
-					payload = homeJson
+					leaveAloneJson ??= serialize(withoutConversation(state))
+					payload = leaveAloneJson
 				} else {
 					payload = serialize(built)
 				}
@@ -174,8 +200,8 @@ export async function sendStateUpdate(
 			perSessionJson.set(surfaceSession, payload)
 		} else {
 			// No builder available — never hand this surface another session's conversation.
-			homeJson ??= serialize(withoutConversation(state))
-			payload = homeJson
+			leaveAloneJson ??= serialize(withoutConversation(state))
+			payload = leaveAloneJson
 		}
 
 		if (payload === undefined) {

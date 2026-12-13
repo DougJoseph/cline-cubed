@@ -31,15 +31,17 @@ export interface SdkModeCoordinatorOptions {
 	interactions: SdkInteractionCoordinator
 	messages: SdkMessageCoordinator
 	sessionConfigBuilder: SdkSessionConfigBuilder
-	getTask: () => TaskProxy | undefined
+	/** Cline Cubed: the named chat's own task proxy; the focused chat's when none is named. */
+	getTask: (sessionId?: string) => TaskProxy | undefined
 	getWorkspaceRoot: () => Promise<string>
 	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[]>
 	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	emitClineAuthError: () => void
-	resetMessageTranslator: () => void
-	postStateToWebview: () => Promise<void>
-	/** Authoritative phase of the current turn, from the controller's TurnStateTracker. */
-	getTurnPhase: () => TurnPhase
+	/** Cline Cubed: `sessionId` names the chat, as it does for every call below that takes one. */
+	resetMessageTranslator: (sessionId?: string) => void
+	postStateToWebview: (sessionId?: string) => Promise<void>
+	/** Authoritative phase of the chat's current turn, from the controller's TurnStateTracker. */
+	getTurnPhase: (sessionId?: string) => TurnPhase
 	/**
 	 * Sets the authoritative turn phase. Aborting a running turn for a mode
 	 * change must settle the phase to "resumable" (mirroring cancelTask):
@@ -47,7 +49,7 @@ export interface SdkModeCoordinatorOptions {
 	 * input disabled, and leaving it on "awaiting_approval" keeps dead
 	 * Approve/Reject buttons wired to an approval that was already denied.
 	 */
-	setTurnPhase: (phase: TurnPhase, anchorTs?: number) => void
+	setTurnPhase: (phase: TurnPhase, anchorTs?: number, sessionId?: string) => void
 	resolveContextMentions: (text: string) => Promise<string>
 	/**
 	 * Called right before an auto-continue send kicks off a new turn. Mirrors
@@ -55,15 +57,19 @@ export interface SdkModeCoordinatorOptions {
 	 * Thinking + Cancel instead of the stale awaiting_followup state) and clears
 	 * the previous turn's completion signal.
 	 */
-	onAutoContinueStarting: () => void
+	onAutoContinueStarting: (sessionId?: string) => void
 	/**
 	 * Called when the rebuild throws after onAutoContinueStarting already flipped
 	 * the phase to "streaming" (e.g. resolveContextMentions failed). Moves the
 	 * phase to "error" so the footer matches the error message that was emitted,
 	 * instead of showing a phantom run.
 	 */
-	onAutoContinueFailed: () => void
+	onAutoContinueFailed: (sessionId?: string) => void
 	rebuilds: Pick<SdkSessionRebuildScheduler, "runExclusive">
+	/** Cline Cubed: Plan or Act for the named chat (each chat has its own). */
+	getChatMode: (sessionId: string | undefined) => Mode
+	/** Cline Cubed: sets Plan or Act for the named chat, keeping its five options. */
+	setChatMode: (sessionId: string | undefined, mode: Mode) => void
 }
 
 export class SdkModeCoordinator {
@@ -84,8 +90,8 @@ export class SdkModeCoordinator {
 	/**
 	 * Returns (and clears) the pending mode-switch notice when the outbound
 	 * message targets the session the switch was recorded for; otherwise leaves
-	 * it pending — mode is a global setting, so the notice stays valid for the
-	 * recorded session even if the user visits another task in between.
+	 * it pending, so the notice stays valid for the recorded session even if the
+	 * user visits another task in between.
 	 */
 	consumeModeSwitchNotice(sessionId: string): ModeSwitchNotice | null {
 		if (this.modeSwitchNoticeSessionId !== sessionId) {
@@ -133,14 +139,20 @@ export class SdkModeCoordinator {
 		}
 	}
 
-	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
-		const currentMode = this.options.stateManager.getGlobalSettingsKey("mode")
+	/**
+	 * Cline Cubed: switches ONE chat between Plan and Act — the chat named by `sessionId`, or the
+	 * focused chat when none is named. Every chat has its own mode; no other chat is touched, and
+	 * the focus stays where it is: the named chat is rebuilt by its id.
+	 */
+	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent, sessionId?: string): Promise<boolean> {
+		const targetId = sessionId || this.options.getTask()?.taskId
+		const currentMode = this.options.getChatMode(targetId)
 		if (currentMode === modeToSwitchTo) {
 			Logger.debug(`[mode] switch to ${modeToSwitchTo} ignored: already in ${currentMode}`)
 			return false
 		}
 
-		const activeSession = this.options.sessions.getActiveSession()
+		const activeSession = targetId ? this.options.sessions.getLiveSession(targetId) : this.options.sessions.getActiveSession()
 		// Cline Cubed: every switch, for the debug log (plan 11.27, item 1).
 		const typed = !!(chatContent?.message?.trim() || chatContent?.images?.length || chatContent?.files?.length)
 		if (activeSession) {
@@ -151,7 +163,7 @@ export class SdkModeCoordinator {
 			// bookkeeping can trail that row, so the raw array tail is not reliable.
 			// Comparing both plan and act results prevents an accidental
 			// act -> plan -> act round trip from starting work on a stale plan.
-			const task = this.options.getTask()
+			const task = this.options.getTask(targetId)
 			const clineMessages = task?.messageStateHandler.getClineMessages() ?? []
 			const latestAssistantResult = [...clineMessages]
 				.reverse()
@@ -160,7 +172,7 @@ export class SdkModeCoordinator {
 						message.type === "say" &&
 						(message.say === "plan_completion_result" || message.say === "completion_result"),
 				)
-			const turnPhase = this.options.getTurnPhase()
+			const turnPhase = this.options.getTurnPhase(targetId)
 			const planPresented =
 				!activeSession.isRunning &&
 				(turnPhase === "awaiting_followup" || turnPhase === "completed") &&
@@ -176,6 +188,7 @@ export class SdkModeCoordinator {
 				userContinuationPrompt: autoContinue ? userPrompt : undefined,
 				userImages: autoContinue ? userImages : undefined,
 				userFiles: autoContinue ? userFiles : undefined,
+				sessionId: activeSession.sessionId,
 			})
 			Logger.debug(
 				`[mode] switch ${currentMode} -> ${modeToSwitchTo}: chat ${activeSession.sessionId}, live session yes, path: session rebuilt${autoContinue ? " and continued" : ""}, typed text ${typed ? (continuationSent && hasUserContent ? "taken" : "left in the box") : "none"}`,
@@ -185,10 +198,10 @@ export class SdkModeCoordinator {
 		}
 
 		Logger.debug(
-			`[mode] switch ${currentMode} -> ${modeToSwitchTo}: chat ${this.options.getTask()?.taskId ?? "(none)"}, live session no, path: mode changed only, typed text ${typed ? "left in the box" : "none"}`,
+			`[mode] switch ${currentMode} -> ${modeToSwitchTo}: chat ${targetId ?? "(none)"}, live session no, path: mode changed only, typed text ${typed ? "left in the box" : "none"}`,
 		)
-		this.options.stateManager.setGlobalState("mode", modeToSwitchTo)
-		await this.options.postStateToWebview()
+		this.options.setChatMode(targetId, modeToSwitchTo)
+		await this.options.postStateToWebview(targetId)
 		return false
 	}
 
@@ -196,6 +209,9 @@ export class SdkModeCoordinator {
 	 * Returns true only when the auto-continue send was actually handed to the
 	 * session, so callers can tell consumed user content apart from rebuilds
 	 * that bailed early (auth error, disposed session, thrown rebuild).
+	 *
+	 * Cline Cubed: `sessionId` names the chat whose session is rebuilt; the focused chat's when
+	 * none is named. The focus is not moved either way.
 	 */
 	async rebuildSessionForMode(
 		newMode: Mode,
@@ -204,6 +220,7 @@ export class SdkModeCoordinator {
 			userContinuationPrompt?: string
 			userImages?: string[]
 			userFiles?: string[]
+			sessionId?: string
 		} = {},
 	): Promise<boolean> {
 		const operation = this.options.rebuilds.runExclusive(() => this.performRebuildSessionForMode(newMode, options))
@@ -224,14 +241,23 @@ export class SdkModeCoordinator {
 			userContinuationPrompt?: string
 			userImages?: string[]
 			userFiles?: string[]
+			sessionId?: string
 		},
 	): Promise<boolean> {
-		const previousMode = this.options.stateManager.getGlobalSettingsKey("mode")
-		this.options.stateManager.setGlobalState("mode", newMode)
+		// Cline Cubed: the chat being rebuilt is the one named, by its id. Every step below acts on
+		// that chat (its session, its task proxy, its turn phase, its state posts), so a switch made
+		// in a chat that is not the focused one, in VS Code or on a paired device, leaves the focus
+		// and the focused chat untouched.
+		const activeSession = options.sessionId
+			? this.options.sessions.getLiveSession(options.sessionId)
+			: this.options.sessions.getActiveSession()
+		// The mode belongs to the chat being rebuilt.
+		const chatId = activeSession?.sessionId ?? options.sessionId ?? this.options.getTask()?.taskId
+		const previousMode = this.options.getChatMode(chatId)
+		this.options.setChatMode(chatId, newMode)
 
-		const activeSession = this.options.sessions.getActiveSession()
 		if (!activeSession) {
-			await this.options.postStateToWebview()
+			await this.options.postStateToWebview(chatId)
 			return false
 		}
 
@@ -245,7 +271,7 @@ export class SdkModeCoordinator {
 		// make the toggle feel unresponsive. A failed rebuild posts again after
 		// rolling back to the previous mode.
 		try {
-			await this.options.postStateToWebview()
+			await this.options.postStateToWebview(oldSessionId)
 		} catch (error) {
 			// A detached webview must not prevent the active session from being
 			// rebuilt with tools matching the newly persisted mode.
@@ -277,9 +303,9 @@ export class SdkModeCoordinator {
 				)
 				// The session still runs with the old mode's tools, so roll the
 				// setting back to keep the UI toggle coherent with it.
-				this.options.stateManager.setGlobalState("mode", previousMode)
+				this.options.setChatMode(oldSessionId, previousMode)
 				this.options.emitClineAuthError()
-				await this.options.postStateToWebview()
+				await this.options.postStateToWebview(oldSessionId)
 				return false
 			}
 
@@ -292,24 +318,25 @@ export class SdkModeCoordinator {
 				startInput,
 				initialMessages: initialMessages as InitialMessages,
 				disposeReason: "modeChange",
+				keepFocusElsewhere: true,
 			})
 			if (!rebuildResult) {
 				// Replacement was refused. When the session we tried to replace is
-				// still the active one (e.g. a queued turn started running in the
+				// still this chat's live one (e.g. a queued turn started running in the
 				// meantime), it still has the previous mode's tools, so roll the
 				// setting back — same reasoning as the auth guard above. When another
 				// session took over (or none is left), the superseding flow owns the
 				// mode now and the setting must not be clobbered.
-				if (this.options.sessions.getActiveSession() === activeSession) {
-					this.options.stateManager.setGlobalState("mode", previousMode)
+				if (this.options.sessions.getLiveSession(oldSessionId) === activeSession) {
+					this.options.setChatMode(oldSessionId, previousMode)
 				}
-				await this.options.postStateToWebview()
+				await this.options.postStateToWebview(oldSessionId)
 				return false
 			}
 
 			sessionReplaced = true
 			const { sdkHost, startResult } = rebuildResult
-			const task = this.options.getTask()
+			const task = this.options.getTask(oldSessionId)
 			if (task && task.taskId !== startResult.sessionId) {
 				Logger.warn(
 					`[SdkController] Mode rebuild returned a new session ID (${startResult.sessionId}); updating task proxy`,
@@ -317,7 +344,7 @@ export class SdkModeCoordinator {
 				task.taskId = startResult.sessionId
 			}
 
-			this.options.resetMessageTranslator()
+			this.options.resetMessageTranslator(startResult.sessionId)
 			// Record only after the session is actually replaced: a rebuild that
 			// fails earlier rolls the mode setting back, and a notice for a switch
 			// that never took effect would lie to the model. Recording before the
@@ -331,8 +358,8 @@ export class SdkModeCoordinator {
 				// before anything is emitted or sent, so no listener ever sees a
 				// user_feedback message while the phase still reads awaiting_followup.
 				autoContinueStarted = true
-				this.options.sessions.setRunning(true)
-				this.options.onAutoContinueStarting()
+				this.options.sessions.setRunning(true, startResult.sessionId)
+				this.options.onAutoContinueStarting(startResult.sessionId)
 				// Resolve mentions before echoing so a resolution failure cannot
 				// leave an echoed-but-never-sent user message in the transcript.
 				const prompt = userPrompt ? await this.options.resolveContextMentions(userPrompt) : ACT_MODE_CONTINUATION_PROMPT
@@ -362,7 +389,7 @@ export class SdkModeCoordinator {
 			// messages (clineMessages ride on the state post), and auto-continue
 			// flips the running flag and turn phase. Post again so the webview
 			// converges on the post-rebuild state.
-			await this.options.postStateToWebview()
+			await this.options.postStateToWebview(startResult.sessionId)
 
 			Logger.log(`[SdkController] Session rebuilt for mode ${newMode}: ${oldSessionId} -> ${startResult.sessionId}`)
 		} catch (error) {
@@ -371,7 +398,7 @@ export class SdkModeCoordinator {
 				// The old session is still the active one and still has the old
 				// mode's tools; leaving the setting flipped would show a toggle
 				// that disagrees with what the agent can actually do.
-				this.options.stateManager.setGlobalState("mode", previousMode)
+				this.options.setChatMode(oldSessionId, previousMode)
 			}
 			if (continuationSent) {
 				// The continuation is already running on the rebuilt session; the
@@ -385,8 +412,8 @@ export class SdkModeCoordinator {
 				// throw after the optimistic flip), so undo the running state and
 				// move the phase to "error", otherwise the footer shows a phantom
 				// run that nothing will ever finish.
-				this.options.sessions.setRunning(false)
-				this.options.onAutoContinueFailed()
+				this.options.sessions.setRunning(false, oldSessionId)
+				this.options.onAutoContinueFailed(oldSessionId)
 			}
 			const errorMessage: ClineMessage = {
 				ts: Date.now(),
@@ -399,7 +426,7 @@ export class SdkModeCoordinator {
 				type: "status",
 				payload: { sessionId: oldSessionId, status: "error" },
 			})
-			await this.options.postStateToWebview()
+			await this.options.postStateToWebview(oldSessionId)
 		}
 		return continuationSent
 	}
@@ -415,13 +442,13 @@ export class SdkModeCoordinator {
 				Logger.error("[SdkController] Failed to abort old session during mode change:", error)
 			}
 		}
-		this.options.sessions.setRunning(false)
+		this.options.sessions.setRunning(false, oldSessionId)
 
-		const task = this.options.getTask()
+		const task = this.options.getTask(oldSessionId)
 		if (task?.messageStateHandler) {
 			const current = task.messageStateHandler.getClineMessages()
 			const finalized = this.options.messages.finalizeMessagesForSave(current)
-			this.options.messages.appendMessages(finalized)
+			this.options.messages.appendMessages(finalized, oldSessionId)
 		}
 
 		// The turn was aborted mid-flight, so nothing will ever settle its phase:
@@ -443,6 +470,6 @@ export class SdkModeCoordinator {
 			type: "status",
 			payload: { sessionId: oldSessionId, status: "cancelled" },
 		})
-		this.options.setTurnPhase("resumable", resumeMessage.ts)
+		this.options.setTurnPhase("resumable", resumeMessage.ts, oldSessionId)
 	}
 }

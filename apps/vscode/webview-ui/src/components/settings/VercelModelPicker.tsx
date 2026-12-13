@@ -1,4 +1,5 @@
 import type { ModelInfo } from "@shared/api"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import type { Mode } from "@shared/storage/types"
 import { isClaudeOpusAdaptiveThinkingModel, resolveClaudeOpusAdaptiveThinking } from "@shared/utils/reasoning-support"
 import { VSCodeLink, VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
@@ -171,8 +172,14 @@ const VercelModelPicker: React.FC<VercelModelPickerProps> = ({ isPopup, currentM
 	// heuristics: any reasoning-capable model gets the effort selector. Prefer
 	// the live catalog entry over the committed legacy snapshot — the snapshot
 	// can be cleared by provider-config writes (fallback-source resolutions).
+	// The adaptive-thinking Opus models always take an effort here, as on the other model-catalog pickers.
 	const showReasoningEffort =
-		showAdaptiveThinkingEffort || (vercelAiGatewayModels[selectedModelId] ?? selectedModelInfo)?.supportsReasoning === true
+		showAdaptiveThinkingEffort ||
+		takesReasoningEffort({
+			providerId: "vercel-ai-gateway",
+			modelId: selectedModelId,
+			supportsReasoning: (vercelAiGatewayModels[selectedModelId] ?? selectedModelInfo)?.supportsReasoning,
+		})
 	const handleReasoningEffortChange = (effort: string) => {
 		void write({
 			reasoning: { enabled: effort !== "none", effort: effort !== "none" ? effort : undefined },
@@ -273,8 +280,8 @@ const VercelModelPicker: React.FC<VercelModelPickerProps> = ({ isPopup, currentM
 							defaultEffort={showAdaptiveThinkingEffort ? adaptiveThinkingDefaultEffort : "none"}
 							description={
 								showAdaptiveThinkingEffort
-									? "Use None to disable adaptive thinking. Higher effort increases response detail and token usage."
-									: "Use None to disable extended thinking. Higher effort improves depth, but uses more tokens."
+									? "Use No Effort to disable adaptive thinking. Higher effort increases response detail and token usage."
+									: "Use No Effort to disable extended thinking. Higher effort improves depth, but uses more tokens."
 							}
 							label={showAdaptiveThinkingEffort ? "Adaptive Thinking" : undefined}
 							onEffortChange={handleReasoningEffortChange}

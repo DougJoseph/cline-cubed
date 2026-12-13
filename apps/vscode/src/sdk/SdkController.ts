@@ -28,9 +28,11 @@ import {
 	isSessionRestoring,
 	notifyChatTitleChanged,
 } from "@core/controller/chat-surfaces"
+import type { AutoApprovalSettings } from "@shared/AutoApprovalSettings"
 import type { ApiConfiguration } from "@shared/api"
 import type { ChatContent } from "@shared/ChatContent"
 import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
+import { type ChatModeState, modeActionsFrom } from "@shared/chat-modes"
 import { mentionRegexGlobal } from "@shared/context-mentions"
 import { applyConversationResidency } from "@shared/conversation-snapshot"
 import type { ClineApiReqInfo, ClineMessage, ExtensionState, TurnPhase } from "@shared/ExtensionMessage"
@@ -63,6 +65,7 @@ import { arePathsEqual, getDesktopDir } from "@/utils/path"
 import { ClineAccountService } from "./account-service"
 import { AuthService, LogoutReason } from "./auth-service"
 import { BUILTIN_SLASH_COMMANDS } from "./builtin-slash-commands"
+import { ChatModeStore } from "./chat-mode-store"
 import { buildStartSessionInput, createHistoryItemFromSession } from "./cline-session-factory"
 import { describesInReplyNow } from "./image-descriptions-extension"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
@@ -234,6 +237,8 @@ export class Controller {
 	private sessionConfigBuilder: SdkSessionConfigBuilder
 	private taskHistory: SdkTaskHistory
 	private mode: SdkModeCoordinator
+	/** Cline Cubed: each chat's own mode — Plan or Act, and its five auto-approve options. */
+	private chatModes: ChatModeStore
 	private mcpTools: SdkMcpCoordinator
 	private terminalExecutionMode: SdkTerminalExecutionModeCoordinator
 	private providerChanges: SdkProviderChangeCoordinator
@@ -375,7 +380,7 @@ export class Controller {
 		this.messageTranslatorState = new MessageTranslatorState(
 			undefined,
 			() => this.getActiveProviderId(),
-			() => (this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"),
+			() => this.focusedChatMode(),
 			() => this.lastKnownWorkspaceRoot,
 			// Model backing the active turn — lets error reshaping recognize
 			// retired cline-free/ models (the error payload itself never names one).
@@ -451,13 +456,13 @@ export class Controller {
 				// manual Reject and clearPending (task cancel/abort) in one place.
 				void this.diffEdits.discardPreview(toolCallId)
 			},
-			shouldAutoApproveTool: (request) => {
-				const autoApprovalSettings = this.stateManager.getGlobalSettingsKey("autoApprovalSettings")
-				return autoApprovalSettings ? isToolAutoApproved(request.toolName, autoApprovalSettings) : false
-			},
+			// Cline Cubed: the asking chat's OWN options decide — each chat has its own mode.
+			shouldAutoApproveTool: (request, sessionId) =>
+				isToolAutoApproved(request.toolName, this.chatModes.autoApprovalFor(sessionId)),
 			getCwd: () => this.lastKnownWorkspaceRoot,
 		})
 		this.sessions = new SdkSessionLifecycle({
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			mcpHub: this.mcpHub,
 			telemetry: this.sdkTelemetry.telemetry,
 			requestToolApproval: (request) => this.interactions.handleRequestToolApproval(request),
@@ -512,7 +517,8 @@ export class Controller {
 			// Cline Cubed: the same switch as the suggested consent reply itself.
 			consentReminderEnabled: () => this.stateManager.getGlobalSettingsKey("consentSuggestionEnabled") !== false,
 			// Cline Cubed: the same test the image descriptions extension uses for its instruction.
-			imageDescriptionReminderEnabled: () => describesInReplyNow(this.stateManager, this.providerConfigStore),
+			imageDescriptionReminderEnabled: (sessionId) =>
+				describesInReplyNow(this.stateManager, this.providerConfigStore, this.chatModes.getMode(sessionId)),
 			onSendComplete: async () => {
 				// Normal flows close their diff sessions inline; anything left here is orphaned.
 				void this.diffEdits.discardAllPreviews("turn complete")
@@ -596,33 +602,53 @@ export class Controller {
 			// never overlap live-session ids.
 			getMinter: () => this.messageTranslatorState.getMinter(),
 		})
+		this.chatModes = new ChatModeStore({
+			settings: this.stateManager,
+			readStored: (sessionId) => this.taskHistory.readChatMode(sessionId),
+			writeStored: (sessionId, state) => this.taskHistory.rememberChatMode(sessionId, state),
+		})
 		this.mode = new SdkModeCoordinator({
 			stateManager: this.stateManager,
 			sessions: this.sessions,
 			interactions: this.interactions,
 			messages: this.messages,
 			sessionConfigBuilder: this.sessionConfigBuilder,
-			getTask: () => this.task,
+			// Cline Cubed: a Plan/Act switch acts on the chat it names, by id, and never moves the
+			// focus. Each hook below takes that id: the chat's own proxy, translator, state post and
+			// turn tracker. With no id it is the focused chat, as before.
+			getTask: (sessionId) => this.taskForSessionOrFocused(sessionId),
 			getWorkspaceRoot: () => this.getWorkspaceRoot(),
 			loadInitialMessages: async (sdkHost, sessionId) =>
 				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
 			buildStartSessionInput,
 			emitClineAuthError: () => this.emitClineAuthErrorWithTelemetry(),
-			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
-			postStateToWebview: () => this.postStateToWebview(),
-			getTurnPhase: () => this.turnStateTracker.currentPhase,
-			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
+			resetMessageTranslator: (sessionId) => {
+				if (sessionId && this.task?.taskId === sessionId) {
+					this.messageTranslatorState.reset()
+				}
+				this.resetMessageTranslatorAndFence(sessionId)
+			},
+			postStateToWebview: (sessionId) => this.postStateToWebview(sessionId),
+			getTurnPhase: (sessionId) => this.getTurnStateTrackerFor(sessionId).currentPhase,
+			setTurnPhase: (phase, anchorTs, sessionId) => this.setPhaseForSession(phase, anchorTs, sessionId),
 			resolveContextMentions: (text) => this.resolveContextMentions(text),
 			rebuilds: this.sessionRebuilds,
-			onAutoContinueStarting: () => {
-				this.turnStateTracker.set("streaming")
-				this.messageTranslatorState.clearTurnOutcome()
+			onAutoContinueStarting: (sessionId) => {
+				this.setPhaseForSession("streaming", undefined, sessionId)
+				this.getTranslatorFor(sessionId).clearTurnOutcome()
+				if (sessionId && this.task?.taskId === sessionId) {
+					this.messageTranslatorState.clearTurnOutcome()
+				}
 			},
-			onAutoContinueFailed: () => {
-				this.turnStateTracker.set("error")
+			onAutoContinueFailed: (sessionId) => {
+				this.setPhaseForSession("error", undefined, sessionId)
 			},
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
+			setChatMode: (sessionId, mode) =>
+				this.chatModes.set(sessionId, { ...this.chatModes.get(sessionId), mode: mode === "plan" ? "plan" : "act" }),
 		})
 		this.mcpTools = new SdkMcpCoordinator({
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			stateManager: this.stateManager,
 			sessions: this.sessions,
 			messages: this.messages,
@@ -635,6 +661,7 @@ export class Controller {
 			rebuilds: this.sessionRebuilds,
 		})
 		this.terminalExecutionMode = new SdkTerminalExecutionModeCoordinator({
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			stateManager: this.stateManager,
 			sessions: this.sessions,
 			messages: this.messages,
@@ -647,6 +674,7 @@ export class Controller {
 			rebuilds: this.sessionRebuilds,
 		})
 		this.providerChanges = new SdkProviderChangeCoordinator({
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			stateManager: this.stateManager,
 			sessions: this.sessions,
 			messages: this.messages,
@@ -660,6 +688,7 @@ export class Controller {
 			rebuilds: this.sessionRebuilds,
 		})
 		this.followups = new SdkFollowupCoordinator({
+			loadChatMode: async (sessionId) => (await this.chatModes.load(sessionId)).mode,
 			stateManager: this.stateManager,
 			interactions: this.interactions,
 			sessions: this.sessions,
@@ -713,6 +742,7 @@ export class Controller {
 				// message state and history independently of the focused chat.
 				if (task) {
 					this.taskProxies.set(task.taskId, task)
+					this.chatOpenedListener?.(task.taskId)
 				}
 			},
 			onAskResponse: (
@@ -752,8 +782,10 @@ export class Controller {
 				// message state and history independently of the focused chat.
 				if (task) {
 					this.taskProxies.set(task.taskId, task)
+					this.chatOpenedListener?.(task.taskId)
 				}
 			},
+			getTaskForSession: (sessionId) => this.taskProxies.get(sessionId),
 			onAskResponse: (
 				text: string | undefined,
 				images: string[] | undefined,
@@ -773,8 +805,14 @@ export class Controller {
 			onSessionIdChanged: (previousSessionId, newSessionId, task) =>
 				this.handleSessionIdChanged(previousSessionId, newSessionId, task),
 			applyGeneratedChatName: (sessionId, name) => this.applyGeneratedChatName(sessionId, name),
+			newChatModeState: (taskSettings) => this.newChatModeState(taskSettings),
+			holdChatMode: (sessionId, state) => this.chatModes.hold(sessionId, state),
+			persistChatMode: (sessionId) => this.chatModes.persist(sessionId),
+			loadChatMode: async (sessionId) => (await this.chatModes.load(sessionId)).mode,
 		})
 		this.compaction = new SdkCompactionCoordinator({
+			loadChatMode: async (sessionId) => (await this.chatModes.load(sessionId)).mode,
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			stateManager: this.stateManager,
 			sessions: this.sessions,
 			rebuilds: this.sessionRebuilds,
@@ -788,6 +826,7 @@ export class Controller {
 			postStateToWebview: () => this.postStateToWebview(),
 		})
 		this.sessionEvents = new SdkSessionEventCoordinator({
+			getChatMode: (sessionId) => this.chatModes.getMode(sessionId),
 			getTranslatorFor: (sessionId) => this.getTranslatorFor(sessionId),
 			sessions: this.sessions,
 			messages: this.messages,
@@ -876,7 +915,7 @@ export class Controller {
 	/** Cline Cubed: the current mode's stored model settings, as `modelSettingsKey` gives them. */
 	private readFocusedModelSettings(): string | undefined {
 		try {
-			const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+			const mode = this.focusedChatMode()
 			const apiConfig = this.stateManager.getApiConfiguration()
 			const provider = mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
 			if (!provider) {
@@ -944,8 +983,7 @@ export class Controller {
 
 	private isSelectionForActiveModeProvider(event: Extract<ProviderConfigChange, { kind: "selection" }>): boolean {
 		try {
-			const modeValue = this.stateManager.getGlobalSettingsKey("mode")
-			const mode = modeValue === "plan" ? "plan" : "act"
+			const mode = this.focusedChatMode()
 			if (event.mode !== mode) {
 				return false
 			}
@@ -1378,13 +1416,23 @@ export class Controller {
 	}
 
 	/**
+	 * Cline Cubed: Plan or Act for the focused chat (each chat has its own); before the chat store
+	 * exists, the stored mode.
+	 */
+	private focusedChatMode(): "plan" | "act" {
+		if (this.chatModes) {
+			return this.chatModes.getMode(this.task?.taskId)
+		}
+		return this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+	}
+
+	/**
 	 * Get the active API provider for the current mode.
 	 */
 	private getActiveProviderId(): string | undefined {
 		try {
 			const apiConfig = this.stateManager.getApiConfiguration()
-			const modeValue = this.stateManager.getGlobalSettingsKey("mode")
-			const mode = modeValue === "plan" ? "plan" : "act"
+			const mode = this.focusedChatMode()
 			return mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
 		} catch {
 			return undefined
@@ -1707,7 +1755,8 @@ export class Controller {
 			translator = new MessageTranslatorState(
 				this.messageTranslatorState.getMinter(),
 				() => this.getActiveProviderId(),
-				() => (this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"),
+				// Cline Cubed: this session's own mode styles its completion row.
+				() => this.chatModes.getMode(sessionId),
 				() => this.lastKnownWorkspaceRoot,
 				() => this.getTaskModelId() ?? this.getSessionModelId(),
 			)
@@ -1723,6 +1772,14 @@ export class Controller {
 
 	getTaskForSession(sessionId: string): TaskProxy | undefined {
 		return this.taskProxies.get(sessionId)
+	}
+
+	/** Cline Cubed: the named chat's own proxy; with no chat named, the focused chat's. */
+	private taskForSessionOrFocused(sessionId?: string): TaskProxy | undefined {
+		if (!sessionId) {
+			return this.task
+		}
+		return this.taskProxies.get(sessionId) ?? (this.task?.taskId === sessionId ? this.task : undefined)
 	}
 
 	/** Cline Cubed: the total cost recorded across the chat history, for a paired device's usage view. */
@@ -1792,6 +1849,15 @@ export class Controller {
 				? (item.cwdOnTaskInitialization.split(/[\\/]/).filter(Boolean).pop() ?? "")
 				: "",
 		}
+	}
+
+	/**
+	 * Cline Cubed: told each time a chat is started or resumed in this window, with the chat's id. Remote
+	 * Control uses it to make this window the one that answers the chat from a paired device.
+	 */
+	private chatOpenedListener?: (sessionId: string) => void
+	setChatOpenedListener(listener: (sessionId: string) => void): void {
+		this.chatOpenedListener = listener
 	}
 
 	/**
@@ -2043,7 +2109,9 @@ export class Controller {
 				sessionRecord?.workspaceRoot?.trim() ||
 				historyItem?.cwdOnTaskInitialization?.trim() ||
 				fallbackCwd
-			const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+			// Cline Cubed: the edited chat's own mode, carried to the session the edit starts.
+			const sourceModeState = this.chatModes.get(sourceSessionId)
+			const mode = sourceModeState.mode
 			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle })
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
 				this.emitClineAuthErrorWithTelemetry(editedText)
@@ -2090,6 +2158,8 @@ export class Controller {
 			this.interactions.clearPending("Superseded by an edited message", sourceSessionId)
 
 			const { startResult, sdkHost } = await this.sessions.startNewSession(startInput)
+			this.chatModes.hold(startResult.sessionId, sourceModeState)
+			this.chatModes.persist(startResult.sessionId)
 
 			this.turnStateTracker.set("streaming")
 			this.messageTranslatorState.clearTurnOutcome()
@@ -2153,7 +2223,9 @@ export class Controller {
 		}
 
 		const cwd = await this.getWorkspaceRoot()
-		const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+		// Cline Cubed: the restored chat keeps its own mode on the session the restore starts.
+		const sourceModeState = this.chatModes.get(activeSession.sessionId)
+		const mode = sourceModeState.mode
 		const firstUserMessage = currentMessages.find(isVisibleCheckpointUserMessage)
 		const restoredText = target?.message.text ?? ""
 		const historyTitle = checkpointRunCount === 1 ? restoredText : firstUserMessage?.text || restoredText
@@ -2193,6 +2265,8 @@ export class Controller {
 		if (!restored.sessionId || !restored.startResult || !target) {
 			throw new Error("Checkpoint restore did not return a new session")
 		}
+		this.chatModes.hold(restored.sessionId, sourceModeState)
+		this.chatModes.persist(restored.sessionId)
 
 		this.turnStateTracker.set("idle")
 		this.messageTranslatorState.clearTurnOutcome()
@@ -2345,8 +2419,73 @@ export class Controller {
 
 	// ---- Mode switching ----
 
-	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
-		return this.mode.togglePlanActMode(modeToSwitchTo, chatContent)
+	/** Cline Cubed: `sessionId` names the chat to switch; the focused chat when none is named. */
+	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent, sessionId?: string): Promise<boolean> {
+		return this.mode.togglePlanActMode(modeToSwitchTo, chatContent, sessionId)
+	}
+
+	/**
+	 * Cline Cubed: a chat's own mode — Plan or Act and its five auto-approve options. With no chat
+	 * named, the focused chat's; with no chat at all, the mode a new chat starts with.
+	 */
+	getChatModeState(sessionId?: string): ChatModeState {
+		return this.chatModes.get(sessionId || this.task?.taskId)
+	}
+
+	/**
+	 * Cline Cubed: a chat's own mode, read from its record when it is not held yet (a chat not open in
+	 * VS Code, shared to a paired device).
+	 */
+	async loadChatModeState(sessionId: string): Promise<ChatModeState> {
+		return this.chatModes.load(sessionId)
+	}
+
+	/** Cline Cubed: the mode a new chat starts with (the mode most recently chosen in any chat). */
+	getNewChatModeState(): ChatModeState {
+		return this.chatModes.defaultState()
+	}
+
+	/** Cline Cubed: the stored auto-approval settings with a chat's own five options in them. */
+	getChatAutoApproval(sessionId?: string): AutoApprovalSettings {
+		return this.chatModes.autoApprovalFor(sessionId || this.task?.taskId)
+	}
+
+	/**
+	 * Cline Cubed: sets ONE chat's mode — its five options, and Plan or Act. The options change at
+	 * once; a change of Plan or Act rebuilds that chat's session as the Plan/Act switch always has,
+	 * and returns whether the typed message was taken (as the switch does). With no chat named and
+	 * none focused, only the mode a new chat starts with is set.
+	 */
+	async setChatModeState(sessionId: string | undefined, next: ChatModeState, chatContent?: ChatContent): Promise<boolean> {
+		const targetId = sessionId || this.task?.taskId
+		const current = this.chatModes.get(targetId)
+		this.chatModes.set(targetId, { mode: current.mode, actions: next.actions })
+		let consumed = false
+		if (next.mode !== current.mode) {
+			consumed = await this.mode.togglePlanActMode(next.mode, chatContent, targetId)
+		} else {
+			await this.postStateToWebview(targetId)
+		}
+		return consumed
+	}
+
+	/** Cline Cubed: sets only the mode a new chat starts with; no chat is changed. */
+	async setNewChatModeState(state: ChatModeState): Promise<void> {
+		this.chatModes.set(undefined, state)
+		await this.postStateToWebview()
+	}
+
+	/**
+	 * Cline Cubed: the mode a new chat starts with — the one its panel chose before the chat existed
+	 * (sent in the new chat's task settings), else the mode most recently chosen in any chat.
+	 */
+	private newChatModeState(taskSettings?: Partial<Settings>): ChatModeState {
+		const fallback = this.chatModes.defaultState()
+		const mode = taskSettings?.mode === "plan" || taskSettings?.mode === "act" ? taskSettings.mode : fallback.mode
+		const actions = taskSettings?.autoApprovalSettings?.actions
+			? modeActionsFrom(taskSettings.autoApprovalSettings.actions)
+			: fallback.actions
+		return { mode, actions }
 	}
 
 	// ---- Telemetry ----
@@ -2857,6 +2996,8 @@ export class Controller {
 	 */
 	private handleSessionIdChanged(previousSessionId: string, newSessionId: string, task: TaskProxy): void {
 		this.taskProxies.set(newSessionId, task)
+		this.chatOpenedListener?.(newSessionId)
+		this.chatModes.rename(previousSessionId, newSessionId)
 		const surfaceId = chatSurfaceForSession(previousSessionId)
 		if (surfaceId) {
 			bindChatSurfaceToSession(surfaceId, newSessionId)
@@ -2893,6 +3034,13 @@ export class Controller {
 				// badge and anything else keyed on workspaceRoots depend on it.
 				workspaceManager: await this.ensureWorkspaceManager(),
 			})
+			// Cline Cubed: this chat's own mode and auto-approve options; with no chat, the new-chat mode.
+			state.chatModeDefault = this.chatModes.defaultState()
+			const modeChatId = sessionId ?? task?.taskId
+			if (modeChatId) {
+				state.mode = (await this.chatModes.load(modeChatId)).mode
+				state.autoApprovalSettings = this.chatModes.autoApprovalFor(modeChatId)
+			}
 			const sdkTaskHistory = (await this.taskHistory.listHistory({ limit: 100, hydrate: false }))
 				.map(sessionHistoryRecordToHistoryItem)
 				.filter((item) => item.ts && item.task)

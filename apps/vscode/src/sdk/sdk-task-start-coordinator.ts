@@ -1,6 +1,7 @@
 import { getProviderAuthStorageId } from "@cline/core"
 import { createSessionId } from "@cline/shared"
 import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
+import type { ChatModeState } from "@shared/chat-modes"
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { Settings } from "@shared/storage/state-keys"
@@ -49,6 +50,8 @@ export interface SdkTaskStartCoordinatorOptions {
 	/** Cline Cubed: view-only unless `endSessionId` names a session to end with the clear. */
 	clearTask: (options?: { endSessionId?: string }) => Promise<void>
 	setTask: (task: TaskProxy | undefined) => void
+	/** Cline Cubed: the proxy a chat already has, if any. It holds the messages the chat shows. */
+	getTaskForSession: (sessionId: string) => TaskProxy | undefined
 	onAskResponse: (text?: string, images?: string[], files?: string[], sessionId?: string) => Promise<void>
 	/** Cline Cubed: `sessionId` names the chat being cancelled — the proxy always passes its own. */
 	onCancelTask: (sessionId?: string) => Promise<void>
@@ -73,6 +76,16 @@ export interface SdkTaskStartCoordinatorOptions {
 	 * registry — still keys the previous id, so the controller re-keys them here.
 	 */
 	onSessionIdChanged?: (previousSessionId: string, newSessionId: string, task: TaskProxy) => void
+	/**
+	 * Cline Cubed: each chat has its own mode. The mode a new chat starts with (from its task settings
+	 * when the panel chose one, else the mode most recently chosen); held for the chat once its id
+	 * exists, kept in its record once that exists; and read back when a chat is reopened.
+	 * Absent in tests: the stored mode.
+	 */
+	newChatModeState?: (taskSettings?: Partial<Settings>) => ChatModeState
+	holdChatMode?: (sessionId: string, state: ChatModeState) => void
+	persistChatMode?: (sessionId: string) => void
+	loadChatMode?: (sessionId: string) => Promise<Mode>
 	/**
 	 * Cline Cubed: store a name generated from a brand-new chat's first prompt — through the
 	 * rename feature's own path, and only when the chat has no name yet. Required, so a missing
@@ -102,7 +115,8 @@ export class SdkTaskStartCoordinator {
 			await this.options.clearTask({})
 
 			const cwd = await this.options.getWorkspaceRoot()
-			const mode = this.getCurrentMode()
+			const chatModeState = this.options.newChatModeState?.(taskSettings)
+			const mode = chatModeState?.mode ?? this.getCurrentMode()
 			Logger.log(`[SdkController] Building session config: mode=${mode}, cwd=${cwd}`)
 			const config = await this.options.sessionConfigBuilder.build({
 				prompt,
@@ -135,6 +149,9 @@ export class SdkTaskStartCoordinator {
 			// snapshot reads the per-session tracker, so without this the whole first turn runs
 			// at phase "idle" — no thinking indicator, no Cancel control, and a live input.
 			this.options.setTurnPhase?.("streaming", undefined, taskSessionId)
+			if (chatModeState) {
+				this.options.holdChatMode?.(taskSessionId, chatModeState)
+			}
 			const configWithSessionId = {
 				...config,
 				sessionId: taskSessionId,
@@ -184,6 +201,7 @@ export class SdkTaskStartCoordinator {
 				cwd,
 			)
 			await this.options.taskHistory.updateTaskHistoryItem(newHistoryItem)
+			this.options.persistChatMode?.(taskSessionId)
 			await this.options.postStateToWebview()
 
 			if (prompt?.trim() || images?.length || files?.length) {
@@ -227,7 +245,14 @@ export class SdkTaskStartCoordinator {
 			const liveSession = this.options.sessions.getLiveSession(taskId)
 			if (liveSession) {
 				this.options.sessions.focusSession(taskId)
-				this.createAndSetTask(taskId)
+				// The chat's own proxy holds the messages it shows. It is kept; a new one, which
+				// starts empty, is made only for a chat that has none.
+				const existingTask = this.options.getTaskForSession(taskId)
+				if (existingTask) {
+					this.options.setTask(existingTask)
+				} else {
+					this.createAndSetTask(taskId)
+				}
 				await this.options.postStateToWebview()
 				Logger.log(`[SdkController] Task focused (live session): ${taskId}`)
 				return
@@ -250,9 +275,11 @@ export class SdkTaskStartCoordinator {
 			// workspace root instead.
 			const storedCwd = historyItem.cwdOnTaskInitialization
 			const cwd = storedCwd && (await isDirectory(storedCwd)) ? storedCwd : await this.options.getWorkspaceRoot()
+			// Cline Cubed: the chat reopens in its own mode (it was always rebuilt in Act before).
+			const resumeMode: Mode = this.options.loadChatMode ? await this.options.loadChatMode(taskId) : "act"
 			const config = await this.options.sessionConfigBuilder.build({
 				cwd,
-				mode: "act",
+				mode: resumeMode,
 			})
 
 			const tempManager = await this.options.createTempSessionHost()

@@ -1,7 +1,7 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { StateManager } from "@/core/storage/StateManager"
-import { SdkModeCoordinator, type SdkModeCoordinatorOptions } from "./sdk-mode-coordinator"
+import { ACT_MODE_CONTINUATION_PROMPT, SdkModeCoordinator, type SdkModeCoordinatorOptions } from "./sdk-mode-coordinator"
 
 vi.mock("@/shared/services/Logger", () => ({
 	Logger: {
@@ -35,7 +35,7 @@ describe("SdkModeCoordinator", () => {
 
 		await expect(coordinator.togglePlanActMode("plan")).resolves.toBe(false)
 
-		expect(options.stateManager.setGlobalState).not.toHaveBeenCalled()
+		expect(options.setChatMode).not.toHaveBeenCalled()
 		expect(options.postStateToWebview).not.toHaveBeenCalled()
 	})
 
@@ -60,9 +60,11 @@ describe("SdkModeCoordinator", () => {
 			startInput: { prompt: "start" },
 			initialMessages: [{ role: "user", content: "hello" }],
 			disposeReason: "modeChange",
+			keepFocusElsewhere: true,
 		})
 		expect(task.taskId).toBe("new-session")
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
+		expect(options.resetMessageTranslator).toHaveBeenCalledWith("new-session")
 		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
 		// Once before the rebuild (responsive toggle) and once after (messages
 		// finalized during the rebuild ride on the state post).
@@ -114,17 +116,17 @@ describe("SdkModeCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledTimes(2)
 	})
 
-	it("keeps the new mode when replacement is refused because another session took over", async () => {
+	it("keeps the new mode when replacement is refused because the chat's session was already replaced", async () => {
 		const activeSession = makeActiveSession()
 		const task = makeTask("old-session", planMessages())
 		const { coordinator, options, state } = makeCoordinator({ activeSession, task, mode: "plan" })
 		options.sessions.replaceActiveSession.mockResolvedValueOnce(undefined)
-		// By the time the refusal is observed, a different session is active; the
+		// By the time the refusal is observed, the chat's live session is a different one; the
 		// superseding flow owns the mode, so the setting must not be clobbered.
-		options.sessions.getActiveSession
+		options.sessions.getLiveSession
 			.mockReturnValueOnce(activeSession) // togglePlanActMode gate read
 			.mockReturnValueOnce(activeSession) // performRebuild initial read
-			.mockReturnValue({ ...makeActiveSession(), sessionId: "other-session" })
+			.mockReturnValue({ ...makeActiveSession(), sessionId: "old-session" })
 
 		await expect(coordinator.togglePlanActMode("act")).resolves.toBe(false)
 
@@ -146,8 +148,9 @@ describe("SdkModeCoordinator", () => {
 		await expect(coordinator.togglePlanActMode("act")).resolves.toBe(false)
 
 		expect(state.mode).toBe("act")
-		expect(options.sessions.setRunning).toHaveBeenCalledWith(true)
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(true, "new-session")
 		expect(options.onAutoContinueStarting).toHaveBeenCalledOnce()
+		expect(options.onAutoContinueStarting).toHaveBeenCalledWith("new-session")
 		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledWith(
 			expect.anything(),
 			"new-session",
@@ -348,8 +351,9 @@ describe("SdkModeCoordinator", () => {
 		expect(options.onAutoContinueStarting).toHaveBeenCalledOnce()
 		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
 		// The optimistic running flip is undone and the phase moves to error.
-		expect(options.sessions.setRunning).toHaveBeenLastCalledWith(false)
+		expect(options.sessions.setRunning).toHaveBeenLastCalledWith(false, "old-session")
 		expect(options.onAutoContinueFailed).toHaveBeenCalledOnce()
+		expect(options.onAutoContinueFailed).toHaveBeenCalledWith("old-session")
 		// Mentions resolve before the echo, so the unsent message is never
 		// echoed into the transcript; only the error message is appended.
 		expect(options.messages.appendAndEmit).toHaveBeenCalledOnce()
@@ -400,7 +404,7 @@ describe("SdkModeCoordinator", () => {
 		await expect(coordinator.togglePlanActMode("act")).resolves.toBe(false)
 
 		expect(state.mode).toBe("act")
-		expect(options.sessions.setRunning).not.toHaveBeenCalledWith(true)
+		expect(options.sessions.setRunning).not.toHaveBeenCalledWith(true, expect.anything())
 		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
 	})
 
@@ -545,7 +549,7 @@ describe("SdkModeCoordinator", () => {
 		).resolves.toBe(true)
 
 		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
-		expect(options.sessions.setRunning).not.toHaveBeenCalledWith(false)
+		expect(options.sessions.setRunning).not.toHaveBeenCalledWith(false, expect.anything())
 		expect(options.onAutoContinueFailed).not.toHaveBeenCalled()
 		// Only the user_feedback echo was emitted, no mode-switch error message.
 		expect(options.messages.appendAndEmit).toHaveBeenCalledOnce()
@@ -644,9 +648,12 @@ describe("SdkModeCoordinator", () => {
 		expect(options.interactions.clearPending).toHaveBeenCalledWith("Mode changed", "old-session")
 		expect(options.messages.cancelPendingSave).toHaveBeenCalledOnce()
 		expect(activeSession.sdkHost.abort).toHaveBeenCalledWith("old-session")
-		expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(false, "old-session")
 		expect(options.messages.finalizeMessagesForSave).toHaveBeenCalledWith(task.messageStateHandler.getClineMessages())
-		expect(options.messages.appendMessages).toHaveBeenCalledWith([{ ts: 1, type: "say", say: "text", text: "done" }])
+		expect(options.messages.appendMessages).toHaveBeenCalledWith(
+			[{ ts: 1, type: "say", say: "text", text: "done" }],
+			"old-session",
+		)
 		// The finalized messages ride on the state post, so a post must land
 		// after the append or the webview keeps showing the aborted partial.
 		const appendOrder = (options.messages.appendMessages as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
@@ -670,7 +677,7 @@ describe("SdkModeCoordinator", () => {
 			type: "status",
 			payload: { sessionId: "old-session", status: "cancelled" },
 		})
-		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", resumeAppend?.[0][0].ts)
+		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", resumeAppend?.[0][0].ts, "old-session")
 		// The aborted turn never auto-continues (the plan was not presented), so
 		// nothing may flip the phase back to streaming afterwards.
 		expect(options.onAutoContinueStarting).not.toHaveBeenCalled()
@@ -790,8 +797,14 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 				state[key as "mode"] = value as "act" | "plan"
 			}),
 		} as unknown as StateManager,
+		// Each chat has its own mode; this fixture has one chat, whose mode is `state.mode`.
+		getChatMode: vi.fn(() => state.mode),
+		setChatMode: vi.fn((_sessionId: string | undefined, mode: "act" | "plan") => {
+			state.mode = mode
+		}),
 		sessions: {
 			getActiveSession: vi.fn(() => activeSession),
+			getLiveSession: vi.fn(() => activeSession),
 			replaceActiveSession: vi.fn().mockResolvedValue({
 				startResult: { sessionId: "new-session" },
 				sdkHost: { send: vi.fn() },
@@ -831,8 +844,11 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			getGlobalSettingsKey: ReturnType<typeof vi.fn>
 			setGlobalState: ReturnType<typeof vi.fn>
 		}
+		getChatMode: ReturnType<typeof vi.fn>
+		setChatMode: ReturnType<typeof vi.fn>
 		sessions: SdkModeCoordinatorOptions["sessions"] & {
 			getActiveSession: ReturnType<typeof vi.fn>
+			getLiveSession: ReturnType<typeof vi.fn>
 			fireAndForgetSend: ReturnType<typeof vi.fn>
 			replaceActiveSession: ReturnType<typeof vi.fn>
 			setRunning: ReturnType<typeof vi.fn>
@@ -912,3 +928,99 @@ function makeTask(taskId: string, messages: Array<Partial<ClineMessage>> = []) {
 function planMessages(): Array<Partial<ClineMessage>> {
 	return [{ ts: 1, type: "say", say: "plan_completion_result", text: "Implement the approved change.", partial: false }]
 }
+
+describe("SdkModeCoordinator with more than one live chat", () => {
+	/** Two live chats, chat A focused. Every per-chat hook answers by the id it is given. */
+	function twoChats(input: { bRunning?: boolean; planOn?: "chat-a" | "chat-b"; modes?: Record<string, "act" | "plan"> } = {}) {
+		const chatA = { ...makeActiveSession(), sessionId: "chat-a" }
+		const chatB = { ...makeActiveSession({ isRunning: input.bRunning }), sessionId: "chat-b" }
+		const modes: Record<string, "act" | "plan"> = input.modes ?? { "chat-a": "act", "chat-b": "act" }
+		const tasks: Record<string, ReturnType<typeof makeTask>> = {
+			"chat-a": makeTask("chat-a", input.planOn === "chat-a" ? planMessages() : []),
+			"chat-b": makeTask("chat-b", input.planOn === "chat-b" ? planMessages() : []),
+		}
+		const made = makeCoordinator({ activeSession: chatA, task: tasks["chat-a"] })
+		const { options } = made
+		options.getChatMode.mockImplementation((id: string) => modes[id])
+		options.setChatMode.mockImplementation((id: string, mode: "act" | "plan") => {
+			modes[id] = mode
+		})
+		options.sessions.getActiveSession.mockImplementation(() => chatA)
+		options.sessions.getLiveSession.mockImplementation((id: string) => ({ "chat-a": chatA, "chat-b": chatB })[id])
+		options.getTask.mockImplementation((id?: string) => tasks[id ?? "chat-a"])
+		options.getTurnPhase.mockImplementation((id?: string) =>
+			(id ?? "chat-a") === input.planOn ? "awaiting_followup" : "idle",
+		)
+		options.sessions.replaceActiveSession.mockResolvedValue({
+			startResult: { sessionId: "chat-b" },
+			sdkHost: { send: vi.fn() },
+		})
+		return { ...made, chatA, chatB, modes, tasks }
+	}
+
+	it("rebuilds the named chat by its id and leaves the focus and the focused chat alone", async () => {
+		const { coordinator, options, chatB, modes, tasks } = twoChats()
+
+		await coordinator.togglePlanActMode("plan", undefined, "chat-b")
+
+		expect(options.sessions.replaceActiveSession).toHaveBeenCalledOnce()
+		expect(options.sessions.replaceActiveSession).toHaveBeenCalledWith(
+			expect.objectContaining({ expectedSession: chatB, keepFocusElsewhere: true }),
+		)
+		expect(modes).toEqual({ "chat-a": "act", "chat-b": "plan" })
+		// Every per-chat step named chat B; none fell back to the focused chat.
+		expect(options.resetMessageTranslator.mock.calls).toEqual([["chat-b"]])
+		expect(options.postStateToWebview.mock.calls.length).toBeGreaterThan(0)
+		for (const call of options.postStateToWebview.mock.calls) {
+			expect(call).toEqual(["chat-b"])
+		}
+		for (const call of options.getTask.mock.calls) {
+			expect(call).toEqual(["chat-b"])
+		}
+		expect(tasks["chat-a"].taskId).toBe("chat-a")
+		expect(options.sessions.getActiveSession).not.toHaveBeenCalled()
+	})
+
+	it("continues into Act after the switched chat's own finished plan, whichever chat has the focus", async () => {
+		const { coordinator, options } = twoChats({ planOn: "chat-b", modes: { "chat-a": "act", "chat-b": "plan" } })
+
+		await coordinator.togglePlanActMode("act", undefined, "chat-b")
+
+		expect(options.getTurnPhase).toHaveBeenCalledWith("chat-b")
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(true, "chat-b")
+		expect(options.onAutoContinueStarting.mock.calls).toEqual([["chat-b"]])
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledWith(
+			expect.anything(),
+			"chat-b",
+			ACT_MODE_CONTINUATION_PROMPT,
+			undefined,
+			undefined,
+		)
+	})
+
+	it("does not continue when only the focused chat has a finished plan", async () => {
+		const { coordinator, options, modes } = twoChats({ planOn: "chat-a", modes: { "chat-a": "plan", "chat-b": "plan" } })
+
+		await coordinator.togglePlanActMode("act", undefined, "chat-b")
+
+		expect(modes["chat-b"]).toBe("act")
+		expect(options.sessions.replaceActiveSession).toHaveBeenCalledOnce()
+		expect(options.onAutoContinueStarting).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+	})
+
+	it("stops the switched chat's running turn and marks that chat resumable, not the focused one", async () => {
+		const { coordinator, options, chatA, chatB } = twoChats({ bRunning: true })
+
+		await coordinator.togglePlanActMode("plan", undefined, "chat-b")
+
+		expect(chatB.sdkHost.abort).toHaveBeenCalledWith("chat-b")
+		expect(chatA.sdkHost.abort).not.toHaveBeenCalled()
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(false, "chat-b")
+		expect(options.messages.appendMessages).toHaveBeenCalledWith(expect.anything(), "chat-b")
+		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", expect.any(Number), "chat-b")
+		for (const call of options.sessions.setRunning.mock.calls) {
+			expect(call[1]).toBe("chat-b")
+		}
+	})
+})

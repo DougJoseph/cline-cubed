@@ -1,4 +1,5 @@
 import { openAiModelInfoSafeDefaults } from "@shared/api"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useProviderConfig } from "@/hooks/useProviderConfig"
@@ -85,11 +86,15 @@ export const ClaudeCodeProvider = ({ showModelOptions, isPopup, currentMode }: C
 						</p>
 					)}
 
-					{selectedModelInfo.supportsReasoning === true && (
+					{takesReasoningEffort({
+						providerId: providerId,
+						modelId: selectedModelId,
+						supportsReasoning: selectedModelInfo.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							defaultEffort="none"
-							description="Use None to disable extended thinking. Higher effort improves depth, but uses more tokens."
+							description="Use No Effort to disable extended thinking. Higher effort improves depth, but uses more tokens."
 							onEffortChange={(effort) => {
 								void write({
 									reasoning: { enabled: effort !== "none", effort: effort !== "none" ? effort : undefined },

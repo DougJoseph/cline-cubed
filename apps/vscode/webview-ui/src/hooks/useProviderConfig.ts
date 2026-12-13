@@ -61,6 +61,24 @@ function toWriteProviderConfigPatch(patch: ProviderConfigWritePatch): WriteProvi
 	})
 }
 
+/**
+ * Cline Cubed: one write to a provider's settings from outside its settings page (the composer's
+ * effort slider), the same request the page's own `write` sends. Throws when the write fails.
+ */
+export async function writeProviderConfigOnce(providerId: ProviderId, patch: ProviderConfigWritePatch): Promise<void> {
+	try {
+		await withAnswerLimit(
+			ModelsServiceClient.writeProviderConfig(
+				WriteProviderConfigRequest.create({ providerId, patch: toWriteProviderConfigPatch(patch) }),
+			),
+			SETTINGS_SAVE_LIMIT_MS,
+		)
+	} catch (error) {
+		reportSettingsSaveFailure(savedFieldName(patch))
+		throw error
+	}
+}
+
 function savedFieldName(patch: ProviderConfigWritePatch): string {
 	if ("apiKey" in patch) return "API key"
 	if ("baseUrl" in patch) return "Base URL"

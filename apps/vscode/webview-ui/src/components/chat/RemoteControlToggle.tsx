@@ -339,11 +339,13 @@ const RemoteControlToggle: React.FC = () => {
 		}
 	}, [])
 
-	const hubState = status?.state ?? "disconnected"
-	// A paired device reaches this machine only through the relay, so the mode is not active while the
-	// relay has failed, even with the local hub running.
-	const relayFailed = hubState === "connected" && Boolean(status?.relayError)
-	const state = relayFailed ? "failed" : hubState
+	// The mode's state follows this window's link to the relay: a paired device reaches this machine only
+	// through the relay.
+	const modeState = status?.state ?? "disconnected"
+	const relayFailed = modeState === "connected" && Boolean(status?.relayError)
+	const state = relayFailed ? "failed" : modeState
+	// On, with no relay to connect to: not Off, and not connected either.
+	const noRelay = Boolean(status?.enabled) && modeState === "disconnected"
 	const active = state === "connected"
 	const relayConnected = status?.relayState === "connected"
 	// Reached, but the relay reports it could not save its data: a different failure from not reaching it.
@@ -361,7 +363,7 @@ const RemoteControlToggle: React.FC = () => {
 	const chatShared = Boolean(chatId && status?.sharedChats?.includes(chatId))
 
 	// The power row's light, and the relay row's light and words.
-	const powerLed = POWER_LED[state] ?? "off"
+	const powerLed = noRelay ? "fault" : (POWER_LED[state] ?? "off")
 	const relayHost =
 		status?.relayHost ||
 		(() => {
@@ -638,13 +640,15 @@ const RemoteControlToggle: React.FC = () => {
 			.catch((error) => console.error("Failed to remove a paired device:", error))
 	}, [])
 
-	const label = relayCannotSave
-		? "On, but the relay cannot save its data"
-		: relayFailed
-			? "On, but the relay is not connected"
-			: status?.error
-				? `${STATE_LABEL[state]}: ${status.error}`
-				: STATE_LABEL[state]
+	const label = noRelay
+		? "On, but no relay is set up"
+		: relayCannotSave
+			? "On, but the relay cannot save its data"
+			: relayFailed
+				? "On, but the relay is not connected"
+				: status?.error
+					? `${STATE_LABEL[state]}: ${status.error}`
+					: STATE_LABEL[state]
 
 	return (
 		<div className="inline-flex min-w-0 max-w-full items-center" ref={modalRef}>
@@ -721,7 +725,7 @@ const RemoteControlToggle: React.FC = () => {
 							/>
 							<Led color={powerLed} testId="remote-control-power-led" />
 							<span className="text-xs" data-testid="remote-control-state">
-								{POWER_LABEL[state] ?? label}
+								{noRelay ? "No relay set up" : (POWER_LABEL[state] ?? label)}
 							</span>
 						</div>
 					</div>

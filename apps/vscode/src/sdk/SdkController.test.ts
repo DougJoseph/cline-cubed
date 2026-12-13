@@ -55,6 +55,7 @@ describe("SDK remote-config coordination", () => {
 			getTurnStateTrackerFor: () => ({ get: () => undefined }),
 			turnStateTracker: { get: () => undefined },
 			messageTranslatorState: { getMinter: () => ({ epoch: 1, nextSeq: () => 1 }) },
+			chatModes: { defaultState: () => ({ mode: "act", actions: {} }) },
 		}
 
 		await SdkController.prototype.getStateToPostToWebview.call(controller as never)

@@ -1,4 +1,5 @@
 import { openAiModelInfoSafeDefaults } from "@shared/api"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { VSCodeDropdown, VSCodeOption } from "@vscode/webview-ui-toolkit/react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -129,7 +130,11 @@ export const ZAiProvider = ({ showModelOptions, isPopup, currentMode }: ZAiProvi
 						selectedModelId={selectedModelId}
 					/>
 
-					{selectedModelInfo.supportsReasoning === true && (
+					{takesReasoningEffort({
+						providerId: PROVIDER_ID,
+						modelId: selectedModelId,
+						supportsReasoning: selectedModelInfo.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							onEffortChange={(effort) => {

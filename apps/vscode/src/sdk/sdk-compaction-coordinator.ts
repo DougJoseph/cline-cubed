@@ -46,6 +46,10 @@ const COMPACTION_TURN_RUNNING_MESSAGE =
 	"Cannot compact while a response is in progress. Try again once the current turn finishes."
 
 export interface SdkCompactionCoordinatorOptions {
+	/** Cline Cubed: the chat's own mode, read from its record if not yet held (for a resume). */
+	loadChatMode?: (sessionId: string) => Promise<Mode>
+	/** Plan or Act for the named chat; each chat has its own. Absent: the stored mode. */
+	getChatMode?: (sessionId: string | undefined) => Mode
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	rebuilds: SdkSessionRebuildScheduler
@@ -214,7 +218,7 @@ export class SdkCompactionCoordinator {
 		}
 
 		const cwd = await this.options.getWorkspaceRoot()
-		const mode = this.getCurrentMode()
+		const mode = this.getCurrentMode(sessionId)
 		const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
 		if (config.modelId === NO_MODEL_SELECTED_ID) {
 			this.emitInfo("No model is selected, so this chat cannot be compacted. Select one in Settings.", sessionId)
@@ -291,7 +295,10 @@ export class SdkCompactionCoordinator {
 		}
 	}
 
-	private getCurrentMode(): Mode {
+	private getCurrentMode(sessionId: string): Mode {
+		if (this.options.getChatMode) {
+			return this.options.getChatMode(sessionId)
+		}
 		const m = this.options.stateManager.getGlobalSettingsKey("mode")
 		return m === "plan" ? m : "act"
 	}

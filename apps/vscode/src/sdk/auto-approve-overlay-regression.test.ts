@@ -1,19 +1,13 @@
 // Regression test for #13260: auto-approve checkboxes froze after "New Task".
 //
-// Toggling an auto-approve setting while a task view is open writes
-// autoApprovalSettings into the StateManager's task-settings overlay
-// (updateAutoApprovalSettings -> setTaskSettings), and the overlay shadows
-// global settings in getGlobalSettingsKey(). If clearTask() leaves the overlay
-// behind, every later toggle RPC is accepted into global state but every
-// posted state still carries the overlay's old version — which the webview
-// rejects as not newer, so the checkboxes never move again.
+// The freeze came from the task-settings overlay: a toggle in an open chat wrote
+// autoApprovalSettings into the StateManager's per-task overlay, which shadowed
+// the stored settings in getGlobalSettingsKey() and outlived the chat.
 //
-// Unlike the SdkTaskControlCoordinator unit tests (which assert clearTask
-// calls clearTaskSettings), this test wires the REAL StateManager, the REAL
-// updateAutoApprovalSettings handler, and the REAL coordinator clearTask()
-// together, with the webview's version gate modeled on
-// ExtensionStateContext.tsx, so the end-to-end invariant is what's pinned:
-// after New Task, checkbox clicks must reach the webview.
+// Cline Cubed keeps each chat's auto-approve options in the chat's own record
+// (ChatModeStore), so the handler must never write the overlay at all. This test
+// wires the REAL StateManager and the REAL updateAutoApprovalSettings handler and
+// pins that invariant, with and without a chat named on the request.
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -22,88 +16,31 @@ import type { Controller } from "@/core/controller"
 import { updateAutoApprovalSettings } from "@/core/controller/state/updateAutoApprovalSettings"
 import { StateManager } from "@/core/storage/StateManager"
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@/shared/AutoApprovalSettings"
+import type { ChatModeState } from "@/shared/chat-modes"
 import { AutoApprovalSettingsRequest } from "@/shared/proto/cline/state"
 import { createStorageContext } from "@/shared/storage/storage-context"
-import { SdkTaskControlCoordinator, type SdkTaskControlCoordinatorOptions } from "./sdk-task-control-coordinator"
-import type { TaskProxy } from "./task-proxy"
 
 vi.mock("@/services/logging/distinctId", () => ({
 	initializeDistinctId: vi.fn(async () => undefined),
 }))
 
-describe("auto-approve settings after New Task (#13260)", () => {
+describe("auto-approve toggles never write the task-settings overlay (#13260)", () => {
 	let clineDir: string
 	let stateManager: StateManager
-	let task: TaskProxy | undefined
-	// What the webview last received via subscribeToState. It only accepts
-	// autoApprovalSettings whose version is strictly greater than what it holds
-	// (ExtensionStateContext.tsx).
-	let webviewSettings: typeof DEFAULT_AUTO_APPROVAL_SETTINGS
-
-	// Mirrors getStateToPostToWebview: autoApprovalSettings resolves through
-	// getGlobalSettingsKey, where the task-settings overlay shadows global state.
-	const resolveSettings = () => stateManager.getGlobalSettingsKey("autoApprovalSettings")
-
-	const postStateToWebview = async () => {
-		const incoming = resolveSettings()
-		if ((incoming.version ?? 1) > (webviewSettings.version ?? 1)) {
-			webviewSettings = incoming
-		}
-	}
-
-	const makeTaskProxy = (taskId: string): TaskProxy =>
-		({ taskId, messageStateHandler: { clear: () => {} } }) as unknown as TaskProxy
-
-	const makeCoordinator = () =>
-		new SdkTaskControlCoordinator({
-			sessions: {
-				endSession: async () => {},
-				// Cline Cubed: clearTask asks whether the outgoing chat's session is still live
-				// before wiping its transcript, and which session is active (to scope its
-				// pending-interaction clear). Nothing is live or active in this fixture — it
-				// exercises the settings overlay, not concurrency.
-				getLiveSession: () => undefined,
-				getActiveSession: () => undefined,
-			},
-			interactions: { clearPending: () => {} },
-			messages: { cancelPendingSave: () => {} },
-			taskHistory: {},
-			getTask: () => task,
-			setTask: (next: TaskProxy | undefined) => {
-				task = next
-			},
-			onAskResponse: async () => {},
-			resetMessageTranslator: () => {},
-			postStateToWebview,
-			clearTaskSettings: () => stateManager.clearTaskSettings(),
-			setTurnPhase: () => {},
-		} as unknown as SdkTaskControlCoordinatorOptions)
+	let chatState: ChatModeState
 
 	const makeController = () =>
 		({
-			task,
-			// The real applyToLiveTasks covers every live proxy plus the focused one; this
-			// harness has no session map, so the focused task is the whole set.
-			applyToLiveTasks: (fn: (t: TaskProxy) => void) => {
-				if (task) {
-					fn(task)
-				}
-			},
-			getStateToPostToWebview: async () => ({ autoApprovalSettings: resolveSettings() }),
-			postStateToWebview,
 			stateManager,
+			getChatModeState: () => chatState,
+			getNewChatModeState: () => chatState,
+			setChatModeState: async (_id: string, next: ChatModeState) => {
+				chatState = next
+			},
+			setNewChatModeState: async (next: ChatModeState) => {
+				chatState = next
+			},
 		}) as unknown as Controller
-
-	// What the webview's useAutoApproveActions.updateAction sends on a checkbox click.
-	const clickCheckbox = async (action: string, value: boolean) => {
-		await updateAutoApprovalSettings(
-			makeController(),
-			AutoApprovalSettingsRequest.create({
-				version: (webviewSettings.version ?? 1) + 1,
-				actions: { ...webviewSettings.actions, [action]: value },
-			}),
-		)
-	}
 
 	beforeAll(async () => {
 		clineDir = await fs.mkdtemp(path.join(os.tmpdir(), "cline-13260-regression-"))
@@ -114,8 +51,10 @@ describe("auto-approve settings after New Task (#13260)", () => {
 	beforeEach(async () => {
 		await stateManager.clearTaskSettings()
 		stateManager.setGlobalState("autoApprovalSettings", { ...DEFAULT_AUTO_APPROVAL_SETTINGS })
-		task = undefined
-		webviewSettings = resolveSettings()
+		chatState = {
+			mode: "act",
+			actions: { readFiles: true, editFiles: true, executeSafeCommands: true, useBrowser: false, useMcp: false },
+		}
 	})
 
 	afterAll(async () => {
@@ -124,62 +63,20 @@ describe("auto-approve settings after New Task (#13260)", () => {
 		await fs.rm(clineDir, { recursive: true, force: true })
 	})
 
-	it("keeps checkboxes working after a mid-task toggle followed by New Task", async () => {
-		// A task view is open (running or completed — the proxy stays installed
-		// either way) and the user unchecks "Edit files". The handler writes the
-		// setting to BOTH global state and the task overlay.
-		task = makeTaskProxy("task-1")
-		await clickCheckbox("editFiles", false)
-		expect(webviewSettings.actions.editFiles).toBe(false)
+	for (const taskId of ["task-1", undefined]) {
+		it(`leaves the overlay untouched ${taskId ? "for a named chat" : "with no chat named"}`, async () => {
+			const overlay = vi.spyOn(stateManager, "setTaskSettings")
 
-		// User clicks "New Task" — the real coordinator path, which must drop the
-		// overlay along with the task proxy.
-		await makeCoordinator().clearTask()
-		await postStateToWebview()
-		expect(task).toBeUndefined()
+			await updateAutoApprovalSettings(
+				makeController(),
+				AutoApprovalSettingsRequest.create({ taskId, actions: { editFiles: false } }),
+			)
 
-		// The next checkbox click must reach the webview: accepted into global
-		// state AND visible in the next posted state.
-		const versionBefore = webviewSettings.version
-		await clickCheckbox("readFiles", false)
-		expect(webviewSettings.actions.readFiles).toBe(false)
-		expect(webviewSettings.version).toBe(versionBefore + 1)
-		// The mid-task toggle survives New Task.
-		expect(webviewSettings.actions.editFiles).toBe(false)
-	})
-
-	it("freezes forever if the overlay outlives the task view (the failure mode the fix prevents)", async () => {
-		// Same start: mid-task toggle populates the overlay.
-		task = makeTaskProxy("task-1")
-		await clickCheckbox("editFiles", false)
-		const versionAfterToggle = webviewSettings.version
-
-		// Buggy New Task: task proxy dropped, overlay left behind.
-		task = undefined
-		await postStateToWebview()
-
-		// Every subsequent click is accepted into global state but never surfaces:
-		// the stale overlay version shadows global in every posted state, and the
-		// webview rejects non-newer versions. No amount of state posts recovers.
-		await clickCheckbox("readFiles", false)
-		await postStateToWebview()
-		await clickCheckbox("useBrowser", false)
-		await postStateToWebview()
-		expect(webviewSettings.actions.readFiles).toBe(true)
-		expect(webviewSettings.actions.useBrowser).toBe(true)
-		expect(webviewSettings.version).toBe(versionAfterToggle)
-	})
-
-	it("never freezes when toggles happen with no task view open", async () => {
-		// Control: with no task, only global state is written — no overlay exists,
-		// so New Task has nothing to leak.
-		await clickCheckbox("editFiles", false)
-		await makeCoordinator().clearTask()
-		await postStateToWebview()
-
-		const versionBefore = webviewSettings.version
-		await clickCheckbox("readFiles", false)
-		expect(webviewSettings.actions.readFiles).toBe(false)
-		expect(webviewSettings.version).toBe(versionBefore + 1)
-	})
+			expect(overlay).not.toHaveBeenCalled()
+			expect(chatState.actions.editFiles).toBe(false)
+			// What the stored settings say is still what getGlobalSettingsKey reads.
+			expect(stateManager.getGlobalSettingsKey("autoApprovalSettings")).toEqual(DEFAULT_AUTO_APPROVAL_SETTINGS)
+			overlay.mockRestore()
+		})
+	}
 })

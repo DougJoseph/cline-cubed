@@ -1,4 +1,5 @@
 import { ModelInfo, openAiModelInfoSafeDefaults } from "@shared/api"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { VSCodeButton, VSCodeLink } from "@vscode/webview-ui-toolkit/react"
 import { RefreshCwIcon } from "lucide-react"
@@ -124,11 +125,15 @@ export const LiteLlmProvider = ({ showModelOptions, isPopup, currentMode }: Lite
 						)}
 					</VSCodeButton>
 
-					{selectedModelInfo?.supportsReasoning && (
+					{takesReasoningEffort({
+						providerId: LITELLM_PROVIDER_ID,
+						modelId: selectedModelId,
+						supportsReasoning: selectedModelInfo?.supportsReasoning,
+					}) && (
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							defaultEffort="none"
-							description="Use None to disable extended thinking. Higher effort improves depth, but uses more tokens."
+							description="Use No Effort to disable extended thinking. Higher effort improves depth, but uses more tokens."
 							onEffortChange={(effort) => {
 								void write({
 									reasoning: { enabled: effort !== "none", effort: effort !== "none" ? effort : undefined },

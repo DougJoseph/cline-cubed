@@ -1,5 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
+import { PlanActMode } from "@shared/proto/cline/state"
 import { AskResponseRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useRef } from "react"
@@ -22,6 +23,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		getSurfaceBoundTaskId,
 		setSurfaceBoundTaskId,
 		showNewChatHomeLocally,
+		mode,
+		autoApprovalSettings,
 	} = useExtensionState()
 
 	// Cline Cubed: stamp a chat-bound request with THIS surface's bound session so the host
@@ -271,6 +274,25 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						text: messageToSend,
 						images,
 						files,
+						// Cline Cubed: each chat has its own mode. The new chat starts in the mode this
+						// panel shows, which the person may have chosen before the chat existed.
+						...(mode !== undefined && {
+							taskSettings: {
+								mode: mode === "plan" ? PlanActMode.PLAN : PlanActMode.ACT,
+								...(autoApprovalSettings?.actions && {
+									autoApprovalSettings: {
+										version: autoApprovalSettings.version ?? 1,
+										actions: {
+											readFiles: !!autoApprovalSettings.actions.readFiles,
+											editFiles: !!autoApprovalSettings.actions.editFiles,
+											executeSafeCommands: !!autoApprovalSettings.actions.executeSafeCommands,
+											useBrowser: !!autoApprovalSettings.actions.useBrowser,
+											useMcp: !!autoApprovalSettings.actions.useMcp,
+										},
+									},
+								}),
+							},
+						}),
 					})
 					clearSentMessageState()
 					trackPromptSubmitted(false)

@@ -14,6 +14,8 @@ type InitialMessages = StartInput["initialMessages"]
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 export interface SdkMcpCoordinatorOptions {
+	/** Plan or Act for the named chat; each chat has its own. Absent: the stored mode. */
+	getChatMode?: (sessionId: string | undefined) => Mode
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	messages: SdkMessageCoordinator
@@ -60,7 +62,9 @@ export class SdkMcpCoordinator {
 
 		try {
 			const cwd = await this.options.getWorkspaceRoot()
-			const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
+			const modeValue = this.options.getChatMode
+				? this.options.getChatMode(oldSessionId)
+				: this.options.stateManager.getGlobalSettingsKey("mode")
 			const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
 			const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
 			config.sessionId = oldSessionId

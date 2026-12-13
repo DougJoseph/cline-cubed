@@ -1,3 +1,4 @@
+import { modeActionsFrom } from "@shared/chat-modes"
 import { Empty } from "@shared/proto/cline/common"
 import { AutoApprovalSettingsRequest } from "@shared/proto/cline/state"
 import { Controller } from ".."
@@ -7,36 +8,29 @@ import { Controller } from ".."
  * @param controller The controller instance
  * @param request The auto approval settings request
  * @returns Empty response
+ *
+ * Cline Cubed: each chat has its own five auto-approve options. `taskId` names the chat whose
+ * options these are; without it, only the options a new chat starts with are set. A change in any
+ * chat also becomes what a new chat starts with. The notification switch is one setting for all.
  */
 export async function updateAutoApprovalSettings(controller: Controller, request: AutoApprovalSettingsRequest): Promise<Empty> {
-	const currentSettings = (await controller.getStateToPostToWebview()).autoApprovalSettings
-	const incomingVersion = request.version
-	const currentVersion = currentSettings?.version ?? 1
-
-	// Only update if incoming version is higher
-	if (incomingVersion > currentVersion) {
-		// Merge with current settings to preserve unspecified fields
-		const settings = {
-			...currentSettings,
-			...(request.version !== undefined && { version: request.version }),
-			...(request.enableNotifications !== undefined && { enableNotifications: request.enableNotifications }),
-			actions: {
-				...currentSettings.actions,
-				...(request.actions
-					? Object.fromEntries(Object.entries(request.actions).filter(([_, v]) => v !== undefined))
-					: {}),
-			},
-		}
-
-		controller.stateManager.setGlobalState("autoApprovalSettings", settings)
-		// Cline Cubed: the per-task overlay is refreshed for EVERY live chat, each keyed by its
-		// own taskId — writing only the focused chat's overlay left every other running chat on
-		// the old auto-approval settings.
-		controller.applyToLiveTasks((task) => {
-			controller.stateManager.setTaskSettings(task.taskId, "autoApprovalSettings", settings)
+	const stored = controller.stateManager.getGlobalSettingsKey("autoApprovalSettings")
+	if (request.enableNotifications !== undefined && request.enableNotifications !== stored.enableNotifications) {
+		controller.stateManager.setGlobalState("autoApprovalSettings", {
+			...stored,
+			version: Math.max(request.version ?? 0, (stored.version ?? 1) + 1),
+			enableNotifications: request.enableNotifications,
 		})
+	}
 
-		await controller.postStateToWebview()
+	const taskId = request.taskId?.trim()
+	const current = taskId ? controller.getChatModeState(taskId) : controller.getNewChatModeState()
+	const given = request.actions ? Object.fromEntries(Object.entries(request.actions).filter(([_, v]) => v !== undefined)) : {}
+	const actions = modeActionsFrom({ ...current.actions, ...given })
+	if (taskId) {
+		await controller.setChatModeState(taskId, { mode: current.mode, actions })
+	} else {
+		await controller.setNewChatModeState({ mode: current.mode, actions })
 	}
 
 	return Empty.create()

@@ -1,4 +1,5 @@
 import { fromProtobufModelInfo } from "@shared/proto-conversions/models/typeConversion"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import type { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -8,7 +9,6 @@ import { AccountServiceClient } from "@/services/grpc-client"
 import { ModelInfoView } from "../common/ModelInfoView"
 import { ModelSelector } from "../common/ModelSelector"
 import ReasoningEffortSelector from "../ReasoningEffortSelector"
-import { supportsReasoningEffortForModelId } from "../utils/providerUtils"
 
 const OPENAI_CODEX_PROVIDER_ID = "openai-codex"
 
@@ -45,7 +45,7 @@ export const OpenAiCodexProvider = ({ showModelOptions, isPopup, currentMode }: 
 		? fromProtobufModelInfo(committedSelection.modelInfo)
 		: legacySelectedModelInfo
 
-	const showReasoningEffort = supportsReasoningEffortForModelId(selectedModelId, true)
+	const showReasoningEffort = takesReasoningEffort({ providerId: "openai-codex", modelId: selectedModelId })
 
 	const handleModelChange = (modelId: string) => {
 		if (!modelId) {

@@ -7,6 +7,7 @@ import type {
 	StartSessionResult,
 } from "@cline/core"
 import { formatModeSwitchNotice, type ModeSwitchNotice } from "@cline/shared"
+import type { Mode } from "@shared/storage/types"
 import { StateManager } from "@/core/storage/StateManager"
 import type { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTerminalManager"
 import { McpHub } from "@/services/mcp/McpHub"
@@ -27,6 +28,8 @@ type ApplyPatchExecutorHandler = NonNullable<Parameters<typeof VscodeSessionHost
 type ReadFileExecutorHandler = NonNullable<Parameters<typeof VscodeSessionHost.create>[0]["readFileExecutor"]>
 
 export interface SdkSessionLifecycleOptions {
+	/** Cline Cubed: Plan or Act for the named chat; each chat has its own. Absent: the stored mode. */
+	getChatMode?: (sessionId: string | undefined) => Mode
 	mcpHub: McpHub
 	requestToolApproval: RequestToolApprovalHandler
 	askQuestion: AskQuestionHandler
@@ -60,7 +63,7 @@ export interface SdkSessionLifecycleOptions {
 	/** Cline Cubed: whether "Suggest a consent reply" is on; asked on every send. */
 	consentReminderEnabled?: () => boolean
 	/** Cline Cubed: whether the main model describes the chat's pictures in its reply; asked on every send. */
-	imageDescriptionReminderEnabled?: () => boolean
+	imageDescriptionReminderEnabled?: (sessionId: string) => boolean
 	/** Cline Cubed: called when a session is ended/stopped, so owners can drop
 	 *  per-session bookkeeping (task proxies, turn-state trackers). */
 	onSessionEnded?: (sessionId: string) => void
@@ -256,6 +259,9 @@ export class SdkSessionLifecycle {
 
 	async startNewSession(
 		startInput: Parameters<VscodeSessionHost["start"]>[0],
+		// Cline Cubed: `takeFocus: false` starts the session without making it the focused one. It
+		// is for a chat rebuilt by its id while another chat has the focus (replaceActiveSession).
+		options: { takeFocus?: boolean } = {},
 	): Promise<{ startResult: StartSessionResult; sdkHost: SdkSessionHost }> {
 		// Cline Cubed: a new session does NOT stop any other session — the SDK core runs
 		// multiple sessions concurrently, so chats stream independently.
@@ -285,7 +291,7 @@ export class SdkSessionLifecycle {
 			config,
 			...(toolPolicies ? { toolPolicies } : {}),
 		})
-		this.activeSession = {
+		const started: ActiveSession = {
 			builtModelSettings,
 			sessionId: startResult.sessionId,
 			startConfig: startInput.config
@@ -299,8 +305,11 @@ export class SdkSessionLifecycle {
 			startResult,
 			isRunning: true,
 		}
+		if (options.takeFocus !== false) {
+			this.activeSession = started
+		}
 		// V7: keep every live session in the map so none is stopped when another focuses.
-		this.sessions.set(startResult.sessionId, this.activeSession)
+		this.sessions.set(startResult.sessionId, started)
 
 		return { startResult, sdkHost }
 	}
@@ -310,6 +319,12 @@ export class SdkSessionLifecycle {
 		startInput: Parameters<VscodeSessionHost["start"]>[0]
 		initialMessages?: Parameters<VscodeSessionHost["start"]>[0]["initialMessages"]
 		disposeReason: string
+		/**
+		 * Cline Cubed: allows `expectedSession` to be a live session that is NOT the focused one.
+		 * It is then replaced in place, under its own id, and the focus stays on the chat that has
+		 * it. Without this, only the focused session is replaced, as before.
+		 */
+		keepFocusElsewhere?: boolean
 	}): Promise<
 		| {
 				oldSessionId: string
@@ -318,8 +333,13 @@ export class SdkSessionLifecycle {
 		  }
 		| undefined
 	> {
-		const oldSession = this.activeSession
-		if (!oldSession || oldSession !== options.expectedSession || oldSession.isRunning) {
+		const expected = options.expectedSession
+		const replacingUnfocused =
+			options.keepFocusElsewhere === true &&
+			this.activeSession !== expected &&
+			this.sessions.get(expected.sessionId) === expected
+		const oldSession = replacingUnfocused ? expected : this.activeSession
+		if (!oldSession || oldSession !== expected || oldSession.isRunning) {
 			return undefined
 		}
 
@@ -329,11 +349,14 @@ export class SdkSessionLifecycle {
 		// startInput, and startNewSession waits on the pending stop for it.
 		await this.endSession(options.disposeReason, { sessionId: oldSessionId, continues: true })
 
-		const { startResult, sdkHost } = await this.startNewSession({
-			...options.startInput,
-			...(options.initialMessages ? { initialMessages: options.initialMessages } : {}),
-		})
-		this.setRunning(false)
+		const { startResult, sdkHost } = await this.startNewSession(
+			{
+				...options.startInput,
+				...(options.initialMessages ? { initialMessages: options.initialMessages } : {}),
+			},
+			{ takeFocus: !replacingUnfocused },
+		)
+		this.setRunning(false, startResult.sessionId)
 
 		return { oldSessionId, startResult, sdkHost }
 	}
@@ -517,7 +540,11 @@ export class SdkSessionLifecycle {
 		const startConfig = sessionAtSend?.startConfig
 		if (startConfig?.modelId === NO_MODEL_SELECTED_ID) {
 			const stateManager = StateManager.get()
-			const mode = stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+			const mode = this.options.getChatMode
+				? this.options.getChatMode(sessionId)
+				: stateManager.getGlobalSettingsKey("mode") === "plan"
+					? "plan"
+					: "act"
 			const chosenModelId = startConfig.providerId
 				? readStoredModeModelId(stateManager.getApiConfiguration(), startConfig.providerId, mode)
 				: undefined
@@ -561,7 +588,7 @@ export class SdkSessionLifecycle {
 		// Cline Cubed: a message with pictures sent while the main model describes them also carries
 		// a short reminder of the description instruction, for the same reason.
 		const describedPrompt =
-			images && images.length > 0 && this.options.imageDescriptionReminderEnabled?.()
+			images && images.length > 0 && this.options.imageDescriptionReminderEnabled?.(sessionId)
 				? withImageDescriptionReminder(prompt)
 				: prompt
 		const remindedPrompt = this.options.consentReminderEnabled?.() ? withConsentReminder(describedPrompt) : describedPrompt

@@ -5,12 +5,14 @@ import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { formatDisplayUserInput, parseUserInputMode } from "@cline/shared"
 import { resolveSessionDataDir } from "@cline/shared/storage"
 import { notifyChatTitleChanged } from "@core/controller/chat-surfaces"
+import type { ChatModeState } from "@shared/chat-modes"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import getFolderSize from "get-folder-size"
 import type { McpHub } from "@/services/mcp/McpHub"
 import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import { Logger } from "@/shared/services/Logger"
+import { CHAT_MODE_KEY, chatModeRecordValue, readChatModeRecord } from "./chat-mode-record"
 import { appendStoredConsentSuggestion } from "./consent-suggestion"
 import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages, taskDirPath } from "./legacy-state-reader"
 import {
@@ -723,6 +725,44 @@ export class SdkTaskHistory {
 			// UNGATED: this turn's card or error will be missing after a reload.
 			Logger.warn(
 				`[SdkTaskHistory] Turn ${turn}'s outcome was not kept for ${sessionId} after ${RENAME_WRITE_ATTEMPTS} attempts — its card or error will not show after a reload`,
+			)
+		})
+	}
+
+	/**
+	 * Cline Cubed: the chat's own mode as stored in its record (`chat-mode-record.ts`), or undefined
+	 * when the chat has none (every chat made before chats had their own mode) or is not stored.
+	 */
+	async readChatMode(sessionId: string): Promise<ChatModeState | undefined> {
+		const record = await this.getSdkRecord(sessionId)
+		return readChatModeRecord(record?.metadata?.[CHAT_MODE_KEY])
+	}
+
+	/**
+	 * Cline Cubed: keeps the chat's own mode in its stored record. Not use of the chat, so the chat's
+	 * date is kept; a write that does not land is tried again a few times and then reported.
+	 */
+	async rememberChatMode(sessionId: string, state: ChatModeState): Promise<void> {
+		await this.withHistoryHost(async (host) => {
+			for (let attempt = 0; attempt < RENAME_WRITE_ATTEMPTS; attempt++) {
+				const existing = await host.get(sessionId)
+				if (!existing) {
+					// UNGATED: a mode was to be kept for a chat that is not stored (yet).
+					Logger.warn(`[SdkTaskHistory] Cannot keep a chat's mode, session not found: ${sessionId}`)
+					return
+				}
+				const result = await host.update(sessionId, {
+					metadata: { [CHAT_MODE_KEY]: chatModeRecordValue(state) },
+					preserveUpdatedAt: true,
+				})
+				if (result.updated) {
+					return
+				}
+				await new Promise((resolve) => setTimeout(resolve, RENAME_WRITE_RETRY_DELAY_MS))
+			}
+			// UNGATED: the chat will open in the new-chat mode after a reload instead of its own.
+			Logger.warn(
+				`[SdkTaskHistory] The mode of ${sessionId} was not kept after ${RENAME_WRITE_ATTEMPTS} attempts — it will not survive a reload`,
 			)
 		})
 	}

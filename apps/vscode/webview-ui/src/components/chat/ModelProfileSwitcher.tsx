@@ -1,5 +1,4 @@
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
-import { LayersIcon } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useClickAway, useWindowSize } from "react-use"
 import PopupModalContainer from "@/components/common/PopupModalContainer"
@@ -7,13 +6,22 @@ import ModelProfileList from "@/components/settings/profiles/ModelProfileList"
 import { useModelProfiles } from "@/components/settings/profiles/useModelProfiles"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { profileButtonLabel } from "./mode-button/profileButtonLabel"
+
+interface ModelProfileSwitcherProps {
+	/** The model's own name, shown when no profile is active and always in the tooltip. */
+	modelName: string
+	/** The effort level's name ("High"), when the model takes one and one is stored. */
+	effortLabel?: string
+}
 
 /**
- * Cline Cubed: the composer's quick switcher for model profiles. Lists the saved profiles and
- * switches the current mode (both modes when Plan and Act share one model) without opening
- * Settings. Saving a profile is done under Settings, "My Profiles".
+ * Cline Cubed: the composer's profile button. Its text is the active profile's name and the effort
+ * ("Qwen Flash High"), or the model's name when no profile is active. It lists the saved profiles and
+ * switches the current mode (both modes when Plan and Act share one model) without opening Settings.
+ * Saving a profile is done under Settings, "My Profiles".
  */
-const ModelProfileSwitcher = () => {
+const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherProps) => {
 	const { mode, navigateToSettings } = useExtensionState()
 	const profiles = useModelProfiles(mode === "plan" ? "plan" : "act")
 	const [isVisible, setIsVisible] = useState(false)
@@ -34,24 +42,49 @@ const ModelProfileSwitcher = () => {
 		}
 	}, [isVisible, viewportWidth, viewportHeight])
 
-	const label = profiles.activeName
-		? `Profile: ${profiles.activeName}${profiles.activeEdited ? " (edited)" : ""}`
-		: "My Profiles"
+	const label = profileButtonLabel({
+		activeName: profiles.activeName,
+		activeEdited: profiles.activeEdited,
+		modelName,
+		effortLabel,
+	})
+	const tooltip = profiles.activeName ? `Profile: ${label.text} · Model: ${modelName}` : `Model: ${modelName}`
+	// The effort and "(edited)" are in the dimmer color, brightened while the pointer is on the button.
+	const dim = "font-normal text-(--vscode-descriptionForeground) group-hover:text-(--vscode-foreground)"
 
 	return (
 		<div className="inline-flex min-w-0 max-w-full items-center" ref={modalRef}>
 			<div className="inline-flex w-full items-center" ref={buttonRef}>
 				<Tooltip>
-					{!isVisible && <TooltipContent>{label}</TooltipContent>}
-					<TooltipTrigger>
-						<VSCodeButton
-							appearance="icon"
+					{!isVisible && <TooltipContent>{tooltip}</TooltipContent>}
+					<TooltipTrigger asChild>
+						<button
+							aria-expanded={isVisible}
 							aria-label={isVisible ? "Hide My Profiles" : "Show My Profiles"}
-							className="p-0 m-0 flex items-center"
+							className="group min-w-0 max-w-full h-5 px-2 rounded-full border-0 bg-(--vscode-toolbar-hoverBackground)/65 hover:bg-(--vscode-toolbar-hoverBackground) text-xs cursor-pointer truncate"
 							data-testid="model-profile-switcher"
-							onClick={() => setIsVisible(!isVisible)}>
-							<LayersIcon size={12} />
-						</VSCodeButton>
+							onClick={() => setIsVisible(!isVisible)}
+							type="button">
+							<span className="font-bold text-(--vscode-foreground)" data-testid="model-profile-switcher-name">
+								{label.name}
+							</span>
+							{label.edited && (
+								<>
+									{" "}
+									<span className={dim} data-testid="model-profile-switcher-edited">
+										(edited)
+									</span>
+								</>
+							)}
+							{label.effort && (
+								<>
+									{" "}
+									<span className={dim} data-testid="model-profile-switcher-effort">
+										{label.effort}
+									</span>
+								</>
+							)}
+						</button>
 					</TooltipTrigger>
 				</Tooltip>
 			</div>

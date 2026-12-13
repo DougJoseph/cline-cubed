@@ -9,6 +9,7 @@ import { mistakeLimitSessionId } from "./sdk-session-lifecycle"
 import { buildToolApprovalDenialReason } from "./tool-approval-denial"
 
 export interface ToolApprovalRequest {
+	sessionId?: string
 	agentId: string
 	conversationId: string
 	iteration: number
@@ -42,7 +43,8 @@ export interface SdkInteractionCoordinatorOptions {
 	isLiveSession?: (sessionId: string) => boolean
 	/** Cline Cubed: `sessionId` scopes the state post to the asking chat. */
 	postStateToWebview: (sessionId?: string) => Promise<void>
-	shouldAutoApproveTool?: (request: ToolApprovalRequest) => boolean
+	/** Cline Cubed: `sessionId` is the chat the tool call belongs to; each chat has its own options. */
+	shouldAutoApproveTool?: (request: ToolApprovalRequest, sessionId: string) => boolean
 	recordApprovedToolMessage?: (toolCallId: string, messageTs: number) => void
 	recordDeniedToolApproval?: (toolCallId: string, toolName: string, reason: string) => void
 	/**
@@ -155,12 +157,11 @@ export class SdkInteractionCoordinator {
 	}
 
 	async handleRequestToolApproval(request: ToolApprovalRequest): Promise<{ approved: boolean; reason?: string }> {
-		if (request.policy.autoApprove === true || this.options.shouldAutoApproveTool?.(request) === true) {
+		const sessionId = this.askSessionId(request)
+		if (request.policy.autoApprove === true || this.options.shouldAutoApproveTool?.(request, sessionId) === true) {
 			Logger.log(`[SdkController] Auto-approving tool execution: tool=${request.toolName}`)
 			return { approved: true }
 		}
-
-		const sessionId = this.askSessionId(request)
 
 		// Open the edit diff preview before the Approve/Reject buttons render. This is the only
 		// pre-execution point where the adapter has the full tool input (the SDK emits the

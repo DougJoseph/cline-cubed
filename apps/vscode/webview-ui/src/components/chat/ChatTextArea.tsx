@@ -5,9 +5,8 @@ import { StringRequest } from "@shared/proto/cline/common"
 import { FileSearchRequest, FileSearchType, RelativePathsRequest } from "@shared/proto/cline/file"
 import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state"
 import { type SlashCommand } from "@shared/slashCommands"
-import { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
-import { AtSignIcon, PlusIcon, SettingsIcon } from "lucide-react"
+import { ArrowUpIcon, AtSignIcon, PlusIcon, SettingsIcon } from "lucide-react"
 import type React from "react"
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import DynamicTextArea from "react-textarea-autosize"
@@ -50,6 +49,9 @@ import { getModeToggleDraftAction } from "./chat-textarea-mode-toggle"
 import { ExtensionNotAnsweringNotice } from "./ExtensionNotAnsweringNotice"
 import { ImageIntakeNotices } from "./ImageIntakeNotices"
 import ModelProfileSwitcher from "./ModelProfileSwitcher"
+import ModeButton from "./mode-button/ModeButton"
+import { useChatMode } from "./mode-button/useChatMode"
+import { useComposerEffort } from "./mode-button/useComposerEffort"
 import RemoteControlToggle from "./RemoteControlToggle"
 import ServersToggleModal from "./ServersToggleModal"
 
@@ -96,33 +98,6 @@ interface GitCommit {
 }
 
 const PLAN_MODE_COLOR = "var(--vscode-activityWarningBadge-background)"
-const ACT_MODE_COLOR = "var(--vscode-focusBorder)"
-
-const SwitchContainer = styled.div<{ disabled: boolean }>`
-	display: flex;
-	align-items: center;
-	background-color: transparent;
-	border: 1px solid var(--vscode-input-border);
-	border-radius: 12px;
-	overflow: hidden;
-	cursor: ${(props) => (props.disabled ? "not-allowed" : "pointer")};
-	opacity: ${(props) => (props.disabled ? 0.5 : 1)};
-	transform: scale(1);
-	transform-origin: right center;
-	margin-left: 0;
-	user-select: none; // Prevent text selection
-`
-
-const Slider = styled.div.withConfig({
-	shouldForwardProp: (prop) => !["isAct", "isPlan"].includes(prop),
-})<{ isAct: boolean; isPlan?: boolean }>`
-	position: absolute;
-	height: 100%;
-	width: 50%;
-	background-color: ${(props) => (props.isPlan ? PLAN_MODE_COLOR : ACT_MODE_COLOR)};
-	transition: transform 0.2s ease;
-	transform: translateX(${(props) => (props.isAct ? "100%" : "0%")});
-`
 
 const ButtonGroup = styled.div`
 	display: flex;
@@ -140,61 +115,6 @@ const ButtonContainer = styled.div`
 	white-space: nowrap;
 	min-width: 0;
 	width: 100%;
-`
-
-const ModelContainer = styled.div`
-	position: relative;
-	display: flex;
-	flex: 1;
-	min-width: 0;
-`
-
-const ModelButtonWrapper = styled.div`
-	display: inline-flex; // Make it shrink to content
-	min-width: 0; // Allow shrinking
-	max-width: 100%; // Don't overflow parent
-`
-
-const ModelDisplayButton = styled.a<{ isActive?: boolean; disabled?: boolean }>`
-	padding: 0px 0px;
-	height: 20px;
-	width: 100%;
-	min-width: 0;
-	cursor: ${(props) => (props.disabled ? "not-allowed" : "pointer")};
-	text-decoration: ${(props) => (props.isActive ? "underline" : "none")};
-	color: ${(props) => (props.isActive ? "var(--vscode-foreground)" : "var(--vscode-descriptionForeground)")};
-	display: flex;
-	align-items: center;
-	font-size: 10px;
-	outline: none;
-	user-select: none;
-	opacity: ${(props) => (props.disabled ? 0.5 : 1)};
-	pointer-events: ${(props) => (props.disabled ? "none" : "auto")};
-
-	&:hover,
-	&:focus {
-		color: ${(props) => (props.disabled ? "var(--vscode-descriptionForeground)" : "var(--vscode-foreground)")};
-		text-decoration: ${(props) => (props.disabled ? "none" : "underline")};
-		outline: none;
-	}
-
-	&:active {
-		color: ${(props) => (props.disabled ? "var(--vscode-descriptionForeground)" : "var(--vscode-foreground)")};
-		text-decoration: ${(props) => (props.disabled ? "none" : "underline")};
-		outline: none;
-	}
-
-	&:focus-visible {
-		outline: none;
-	}
-`
-
-const ModelButtonContent = styled.div`
-	width: 100%;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 `
 
 const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
@@ -229,7 +149,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			remoteWorkflowToggles,
 			remoteConfigSettings,
 			navigateToSettings,
-			navigateToSettingsModelPicker,
+			getSurfaceBoundTaskId,
 			mcpServers,
 		} = useExtensionState()
 		const [isTextAreaFocused, setIsTextAreaFocused] = useState(false)
@@ -263,7 +183,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const [intendedCursorPosition, setIntendedCursorPosition] = useState<number | null>(null)
 		const contextMenuContainerRef = useRef<HTMLDivElement>(null)
 
-		const [shownTooltipMode, setShownTooltipMode] = useState<Mode | null>(null)
 		const [pendingInsertions, setPendingInsertions] = useState<string[]>([])
 		const _shiftHoldTimerRef = useRef<NodeJS.Timeout | null>(null)
 		const [showUnsupportedFileError, setShowUnsupportedFileError] = useState(false)
@@ -470,6 +389,9 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			},
 			[setInputValue, slashCommandsQuery, cursorPosition],
 		)
+		// Cline Cubed: Shift+Tab steps the chat's mode; set once the mode hook below exists.
+		const cycleChatModeRef = useRef<(() => void) | undefined>(undefined)
+
 		const handleKeyDown = useCallback(
 			(event: React.KeyboardEvent<HTMLTextAreaElement>) => {
 				const isSelectAllShortcut =
@@ -626,6 +548,24 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 
 				// Safari does not support InputEvent.isComposing (always false), so we need to fallback to keyCode === 229 for it
 				const isComposing = isSafari ? event.nativeEvent.keyCode === 229 : (event.nativeEvent?.isComposing ?? false)
+
+				// Cline Cubed: Shift+Tab steps the chat's mode — Manual, Accept edits, Plan, Full auto — as
+				// Claude Code's does. Only with no slash or @ menu open: there Tab and Shift+Tab pick the
+				// highlighted item.
+				if (
+					event.key === "Tab" &&
+					event.shiftKey &&
+					!event.altKey &&
+					!event.ctrlKey &&
+					!event.metaKey &&
+					!isComposing &&
+					!showContextMenu &&
+					!showSlashCommandsMenu
+				) {
+					event.preventDefault()
+					cycleChatModeRef.current?.()
+					return
+				}
 
 				// Cline Cubed: Tab puts the suggested consent reply in the box, as text to edit or send.
 				if (
@@ -1142,12 +1082,17 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			[updateCursorPosition],
 		)
 
-		const onModeToggle = useCallback(() => {
-			void (async () => {
-				const convertedProtoMode = mode === "plan" ? PlanActMode.ACT : PlanActMode.PLAN
+		/**
+		 * Switches this panel's chat to Plan or Act. Cline Cubed: each chat has its own mode, so the
+		 * request names the panel's chat; a panel with no chat yet sets the mode a new chat starts with.
+		 */
+		const setPlanAct = useCallback(
+			async (target: "plan" | "act") => {
+				const convertedProtoMode = target === "plan" ? PlanActMode.PLAN : PlanActMode.ACT
 				const submittedText = inputValue
 				const submittedImages = selectedImages
 				const submittedFiles = selectedFiles
+				const taskId = getSurfaceBoundTaskId() ?? undefined
 				const response = await StateServiceClient.togglePlanActModeProto(
 					TogglePlanActModeRequest.create({
 						mode: convertedProtoMode,
@@ -1156,6 +1101,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							images: submittedImages,
 							files: submittedFiles,
 						},
+						taskId,
 					}),
 				)
 				// Focus the textarea after mode toggle with slight delay
@@ -1194,10 +1140,31 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 					}
 					textAreaRef.current?.focus()
 				}, 100)
-			})()
-		}, [mode, inputValue, selectedImages, selectedFiles, setInputValue, setSelectedImages, setSelectedFiles])
+			},
+			[
+				inputValue,
+				selectedImages,
+				selectedFiles,
+				setInputValue,
+				setSelectedImages,
+				setSelectedFiles,
+				getSurfaceBoundTaskId,
+			],
+		)
+
+		const onModeToggle = useCallback(() => {
+			void setPlanAct(mode === "plan" ? "act" : "plan")
+		}, [mode, setPlanAct])
 
 		useShortcut(usePlatform().togglePlanActKeys, onModeToggle, { disableTextInputs: false }) // important that we don't disable the text input here
+
+		const chatMode = useChatMode(setPlanAct)
+		const effort = useComposerEffort(mode)
+		useEffect(() => {
+			cycleChatModeRef.current = () => {
+				void chatMode.cycle()
+			}
+		}, [chatMode])
 
 		const handleContextButtonClick = useCallback(() => {
 			// Focus the textarea first
@@ -1239,10 +1206,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			handleInputChange(event)
 			updateHighlights()
 		}, [inputValue, handleInputChange, updateHighlights])
-
-		const handleModelButtonClick = () => {
-			navigateToSettingsModelPicker({ targetSection: "api-config" })
-		}
 
 		// Get model display name
 		const modelDisplayName = useMemo(() => {
@@ -1649,28 +1612,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								paddingTop: 4,
 								bottom: 14,
 								left: 22,
-								right: 47, // (54 + 9) + 4 extra padding
+								right: 22,
 								zIndex: 2,
 							}}
 						/>
 					)}
-					<div
-						className="absolute flex items-end bottom-4.5 right-5 z-10 h-8 text-xs"
-						style={{ height: textAreaBaseHeight }}>
-						<div className="flex flex-row items-center">
-							<div
-								className={cn("input-icon-button", { disabled: sendingDisabled }, "codicon codicon-send text-sm")}
-								data-testid="send-button"
-								onClick={() => {
-									if (!sendingDisabled) {
-										onSend()
-									} else {
-										onSendRefused?.()
-									}
-								}}
-							/>
-						</div>
-					</div>
 				</div>
 				<div className="flex justify-between items-center -mt-[2px] px-3 pb-2">
 					{/* Always render both components, but control visibility with CSS */}
@@ -1736,53 +1682,34 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								</TooltipTrigger>
 							</Tooltip>
 
-							<ModelProfileSwitcher />
-
-							<ModelContainer>
-								<ModelButtonWrapper>
-									<ModelDisplayButton
-										disabled={false}
-										onClick={handleModelButtonClick}
-										role="button"
-										tabIndex={0}
-										title="Open API Settings">
-										<ModelButtonContent className="text-xs">{modelDisplayName}</ModelButtonContent>
-									</ModelDisplayButton>
-								</ModelButtonWrapper>
-							</ModelContainer>
+							<ModelProfileSwitcher effortLabel={effort.label} modelName={modelDisplayName} />
 						</ButtonGroup>
 					</div>
-					{/* Tooltip for Plan/Act toggle remains outside the conditional rendering */}
-					<Tooltip>
-						<TooltipContent
-							className="text-xs px-2 flex flex-col gap-1"
-							hidden={shownTooltipMode === null}
-							side="top">
-							{`In ${shownTooltipMode === "act" ? "Act" : "Plan"}  mode, Cline will ${shownTooltipMode === "act" ? "complete the task immediately" : "gather information to architect a plan"}`}
-							<p className="text-description/80 text-xs mb-0">
-								Toggle w/ <kbd className="text-muted-foreground mx-1">{togglePlanActKeys}</kbd>
-							</p>
-						</TooltipContent>
-						<TooltipTrigger>
-							<SwitchContainer data-testid="mode-switch" disabled={false} onClick={onModeToggle}>
-								<Slider isAct={mode === "act"} isPlan={mode === "plan"} />
-								{["Plan", "Act"].map((m) => (
-									<div
-										aria-checked={mode === m.toLowerCase()}
-										className={cn(
-											"pt-0.5 pb-px px-2 z-10 text-xs w-1/2 text-center bg-transparent",
-											mode === m.toLowerCase() ? "text-white" : "text-input-foreground",
-										)}
-										key={m}
-										onMouseLeave={() => setShownTooltipMode(null)}
-										onMouseOver={() => setShownTooltipMode(m.toLowerCase() === "plan" ? "plan" : "act")}
-										role="switch">
-										{m}
-									</div>
-								))}
-							</SwitchContainer>
-						</TooltipTrigger>
-					</Tooltip>
+					<div className="flex items-center gap-1 shrink-0 ml-1">
+						<ModeButton chatMode={chatMode} togglePlanActKeys={togglePlanActKeys} />
+						<Tooltip>
+							<TooltipContent side="top">Send</TooltipContent>
+							<TooltipTrigger asChild>
+								<button
+									aria-label="Send"
+									className={cn(
+										"flex items-center justify-center w-6 h-6 rounded-xs border-0 cursor-pointer bg-(--vscode-button-background) text-(--vscode-button-foreground) hover:bg-(--vscode-button-hoverBackground)",
+										sendingDisabled && "opacity-40 cursor-default hover:bg-(--vscode-button-background)",
+									)}
+									data-testid="send-button"
+									onClick={() => {
+										if (!sendingDisabled) {
+											onSend()
+										} else {
+											onSendRefused?.()
+										}
+									}}
+									type="button">
+									<ArrowUpIcon size={14} />
+								</button>
+							</TooltipTrigger>
+						</Tooltip>
+					</div>
 				</div>
 			</div>
 		)

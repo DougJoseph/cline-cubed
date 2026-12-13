@@ -1,6 +1,7 @@
 import { requestyDefaultModelId, requestyDefaultModelInfo } from "@shared/api"
 import { toRequestyServiceUrl } from "@shared/clients/requesty"
 import { EmptyRequest } from "@shared/proto/cline/common"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import { Mode } from "@shared/storage/types"
 import { VSCodeLink, VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
 import Fuse from "fuse.js"
@@ -176,7 +177,11 @@ const RequestyModelPicker: React.FC<RequestyModelPickerProps> = ({ isPopup, base
 	// heuristics: any reasoning-capable model gets the effort selector. Gate on
 	// the live catalog entry — the committed legacy snapshot can be cleared by
 	// provider-config writes, and the safe-default fallback would over-report.
-	const showReasoningEffort = requestyModels[selectedModelId]?.supportsReasoning === true
+	const showReasoningEffort = takesReasoningEffort({
+		providerId: "requesty",
+		modelId: selectedModelId,
+		supportsReasoning: requestyModels[selectedModelId]?.supportsReasoning,
+	})
 	const handleReasoningEffortChange = (effort: string) => {
 		void write({
 			reasoning: { enabled: effort !== "none", effort: effort !== "none" ? effort : undefined },
@@ -261,7 +266,7 @@ const RequestyModelPicker: React.FC<RequestyModelPickerProps> = ({ isPopup, base
 						<ReasoningEffortSelector
 							currentMode={currentMode}
 							defaultEffort="none"
-							description="Use None to disable extended thinking. Higher effort improves depth, but uses more tokens."
+							description="Use No Effort to disable extended thinking. Higher effort improves depth, but uses more tokens."
 							onEffortChange={handleReasoningEffortChange}
 						/>
 					)}

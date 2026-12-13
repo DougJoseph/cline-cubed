@@ -330,6 +330,9 @@ message TogglePlanActModeRequest {
   Metadata metadata = 1;
   PlanActMode mode = 2;
   optional ChatContent chat_content = 3;
+  // The chat to switch; each chat has its own mode. Absent: only the mode a new chat starts
+  // with.
+  optional string task_id = 4;
 }
 
 enum PlanActMode {
@@ -366,6 +369,9 @@ message AutoApprovalSettingsRequest {
   int32 version = 2;
   AutoApprovalActions actions = 3;
   bool enable_notifications = 4;
+  // The chat whose options these are; each chat has its own. Absent: only the options a new
+  // chat starts with.
+  optional string task_id = 5;
 }
 
 enum TelemetrySettingEnum {

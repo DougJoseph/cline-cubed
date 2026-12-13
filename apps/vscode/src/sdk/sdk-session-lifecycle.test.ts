@@ -694,6 +694,80 @@ describe("SdkSessionLifecycle", () => {
 
 		expect(send).toHaveBeenCalledWith(expect.objectContaining({ prompt: "hello" }))
 	})
+
+	describe("replacing a session by its id", () => {
+		async function twoSessions() {
+			const sdkHost = makeSdkHost({
+				start: vi
+					.fn()
+					.mockResolvedValueOnce({ sessionId: "chat-a" })
+					.mockResolvedValueOnce({ sessionId: "chat-b" })
+					.mockResolvedValue({ sessionId: "chat-a" }),
+			})
+			mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+			const lifecycle = makeLifecycle()
+			await lifecycle.startNewSession({} as StartInput)
+			await lifecycle.startNewSession({} as StartInput)
+			lifecycle.setRunning(false, "chat-a")
+			lifecycle.setRunning(false, "chat-b")
+			const chatA = lifecycle.getLiveSession("chat-a")
+			const chatB = lifecycle.getLiveSession("chat-b")
+			if (!chatA || !chatB) {
+				throw new Error("the two sessions did not start")
+			}
+			return { lifecycle, chatA, chatB }
+		}
+
+		it("replaces a session that is not the focused one in place and leaves the focus where it was", async () => {
+			const { lifecycle, chatA, chatB } = await twoSessions()
+			expect(lifecycle.getActiveSession()).toBe(chatB)
+
+			const result = await lifecycle.replaceActiveSession({
+				expectedSession: chatA,
+				startInput: { config: { sessionId: "chat-a" } } as StartInput,
+				disposeReason: "modeChange",
+				keepFocusElsewhere: true,
+			})
+
+			expect(result?.startResult.sessionId).toBe("chat-a")
+			expect(lifecycle.getActiveSession()).toBe(chatB)
+			const replacement = lifecycle.getLiveSession("chat-a")
+			expect(replacement).toBeDefined()
+			expect(replacement).not.toBe(chatA)
+			expect(replacement?.isRunning).toBe(false)
+			expect(chatB.isRunning).toBe(false)
+		})
+
+		it("refuses a session that is not the focused one unless the caller allows it", async () => {
+			const { lifecycle, chatA, chatB } = await twoSessions()
+
+			const result = await lifecycle.replaceActiveSession({
+				expectedSession: chatA,
+				startInput: { config: { sessionId: "chat-a" } } as StartInput,
+				disposeReason: "provider",
+			})
+
+			expect(result).toBeUndefined()
+			expect(lifecycle.getLiveSession("chat-a")).toBe(chatA)
+			expect(lifecycle.getActiveSession()).toBe(chatB)
+		})
+
+		it("replaces the focused session as before, and the replacement is the focused one", async () => {
+			const { lifecycle, chatB } = await twoSessions()
+
+			const result = await lifecycle.replaceActiveSession({
+				expectedSession: chatB,
+				startInput: { config: { sessionId: "chat-b" } } as StartInput,
+				disposeReason: "modeChange",
+				keepFocusElsewhere: true,
+			})
+
+			expect(result).toBeDefined()
+			expect(lifecycle.getActiveSession()?.sessionId).toBe(result?.startResult.sessionId)
+			expect(lifecycle.getActiveSession()).not.toBe(chatB)
+			expect(lifecycle.getActiveSession()?.isRunning).toBe(false)
+		})
+	})
 })
 
 describe("the consent reminder on a sent message", () => {

@@ -303,6 +303,32 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(shownMessages(state.task)).toEqual([])
 	})
 
+	it("focuses an open chat in place and keeps its own proxy, with the messages it shows", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		const existingTask = { taskId: "task-1", messageStateHandler: { getClineMessages: () => [{ ts: 1 }, { ts: 2 }] } }
+		vi.mocked(options.sessions.getLiveSession).mockReturnValue({ sessionId: "task-1" } as never)
+		vi.mocked(options.getTaskForSession).mockReturnValue(existingTask as never)
+
+		await coordinator.reinitExistingTaskFromId("task-1")
+
+		expect(options.sessions.focusSession).toHaveBeenCalledWith("task-1")
+		expect(state.task).toBe(existingTask)
+		expect(shownMessages(state.task)).toHaveLength(2)
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+	})
+
+	it("focuses an open chat that has no proxy yet by giving it a new one", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		vi.mocked(options.sessions.getLiveSession).mockReturnValue({ sessionId: "task-1" } as never)
+
+		await coordinator.reinitExistingTaskFromId("task-1")
+
+		expect(options.sessions.focusSession).toHaveBeenCalledWith("task-1")
+		expect(state.task?.taskId).toBe("task-1")
+		expect(shownMessages(state.task)).toEqual([])
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+	})
+
 	it("falls back to the workspace root when a stored task cwd is unavailable", async () => {
 		const historyItem: HistoryItem = {
 			id: "task-1",
@@ -408,6 +434,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		setTask: vi.fn((task) => {
 			state.task = task as { taskId: string } | undefined
 		}),
+		getTaskForSession: vi.fn(() => undefined),
 		onAskResponse: vi.fn().mockResolvedValue(undefined),
 		onCancelTask: vi.fn().mockResolvedValue(undefined),
 		getWorkspaceRoot: vi.fn().mockResolvedValue("/workspace"),

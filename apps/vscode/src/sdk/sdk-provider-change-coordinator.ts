@@ -16,6 +16,8 @@ type InitialMessages = StartInput["initialMessages"]
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 export interface SdkProviderChangeCoordinatorOptions {
+	/** Plan or Act for the named chat; each chat has its own. Absent: the stored mode. */
+	getChatMode?: (sessionId: string | undefined) => Mode
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	messages: SdkMessageCoordinator
@@ -41,7 +43,7 @@ export class SdkProviderChangeCoordinator {
 	constructor(private readonly options: SdkProviderChangeCoordinatorOptions) {}
 
 	handleApiConfigurationChanged(previous: ApiConfiguration, next: ApiConfiguration): void {
-		const mode = this.getCurrentMode()
+		const mode = this.getCurrentMode(this.options.sessions.getActiveSession()?.sessionId)
 		const previousProvider = providerForMode(previous, mode)
 		const nextProvider = providerForMode(next, mode)
 
@@ -74,7 +76,7 @@ export class SdkProviderChangeCoordinator {
 
 		const { sdkHost: oldManager, sessionId: oldSessionId } = activeSession
 		const cwd = await this.options.getWorkspaceRoot()
-		const mode = this.getCurrentMode()
+		const mode = this.getCurrentMode(oldSessionId)
 
 		Logger.log(`[SdkController] Restarting session ${oldSessionId} for provider change`)
 
@@ -125,7 +127,10 @@ export class SdkProviderChangeCoordinator {
 		}
 	}
 
-	private getCurrentMode(): Mode {
+	private getCurrentMode(sessionId: string | undefined): Mode {
+		if (this.options.getChatMode) {
+			return this.options.getChatMode(sessionId)
+		}
 		return this.options.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
 	}
 }

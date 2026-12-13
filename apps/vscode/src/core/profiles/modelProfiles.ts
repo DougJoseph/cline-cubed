@@ -153,7 +153,13 @@ export function captureModelSetup(
 	})
 }
 
-/** A stable text form of a setup, for telling whether the mode still matches its profile. */
+/**
+ * A stable text form of the values a setup's owner selects, for telling whether the mode still matches
+ * its profile. The provider's `reasoning` record is left out: it is a second copy of the effort, written
+ * by every effort selector in its own shape and merged onto what is stored, so an effort changed and put
+ * back would never match it again. The effort itself is compared as `reasoningEffort`. A profile still
+ * saves the record, and switching to it still restores it.
+ */
 function setupKey(setup: Omit<ModelProfile, "name" | "savedAt">): string {
 	const sortKeys = (value: unknown): unknown => {
 		if (Array.isArray(value)) return value.map(sortKeys)
@@ -167,23 +173,13 @@ function setupKey(setup: Omit<ModelProfile, "name" | "savedAt">): string {
 		}
 		return value
 	}
-	const {
-		providerId,
-		baseUrl,
-		providerContextWindow,
-		reasoning,
-		modelId,
-		overrides,
-		reasoningEffort,
-		thinkingBudgetTokens,
-		images,
-	} = setup
+	const { providerId, baseUrl, providerContextWindow, modelId, overrides, reasoningEffort, thinkingBudgetTokens, images } =
+		setup
 	return JSON.stringify(
 		sortKeys({
 			providerId,
 			baseUrl,
 			providerContextWindow,
-			reasoning,
 			modelId,
 			overrides,
 			reasoningEffort,

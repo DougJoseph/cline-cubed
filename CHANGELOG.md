@@ -1,5 +1,60 @@
 # Changelog
 
+## [4.1.38]
+
+### Added
+
+- **A mode button beside Send.** The button's label is the chat's mode, with its icon. Click it to
+  choose a mode:
+  - **Manual** reads files and fetches web pages, and asks before edits, commands and MCP tools.
+  - **Accept edits** also edits project files without asking, and asks before commands and MCP tools.
+  - **Plan** is Plan mode, which works as it does in stock Cline: the model explores and presents a plan before editing.
+  - **Full auto** runs every command, edit and MCP tool without asking.
+
+  Below the modes, the five Auto-approve options are a row of icons, each turned on or off with a
+  click. A combination that matches none of the modes shows as **Custom**. Choosing Manual, Accept
+  edits or Full auto in Plan switches the chat to Act, and a plan the model has presented carries on
+  into Act.
+- **Effort in the mode popup.** When the chat's model takes a reasoning effort, the popup has an
+  Effort row: the level beside the word, as "Effort (Medium)", and a dot for each level that model
+  allows; click a dot, or use the arrow keys, to change it. It sets the reasoning effort on the current mode's
+  tab in Settings (Plan or Act), so the popup and Settings always agree.
+- **Shift+Tab steps through the modes** in the message box: Manual, Accept edits, Plan, Full auto.
+  With a slash or @ menu open, Tab and Shift+Tab still pick from the menu. The Plan/Act keyboard
+  shortcut still works.
+- **The profile name under the message box.** Where the model's name was, the button shows the active
+  profile's name and its effort, such as "Qwen Flash High", with "(edited)" after the name when the
+  profile has changed since it was saved. With no active profile it shows the model's name, and a
+  model that takes no effort shows the name alone. Rest the pointer on it to see the model's name;
+  click it to switch profile.
+- **The mode on the Remote Control page.** A round button beside Send, inside the message box, shows
+  the chat's mode icon. Tap it for the same modes, the five Auto-approve switches, and the effort levels when the chat's model
+  takes one. A change on the phone shows in VS Code at once, and a change in VS Code shows on the
+  phone.
+
+### Changed
+
+- **Each chat keeps its own mode.** Plan or Act and the five Auto-approve options belong to each chat,
+  not to every chat at once, so one chat can be in Plan while another runs in Full auto. A chat keeps
+  its mode after a window reload and when it is reopened from history. A new chat starts with the mode
+  most recently chosen in any chat, and so does a chat from an earlier version reopened from history.
+- **The Auto-approve bar above the message box is gone.** Everything it did is in the mode button's
+  popup.
+- **Send is a square button** at the right end of the row under the message box, in the theme's button
+  color, where the Plan | Act switch was.
+- **The layers icon beside the model's name is gone.** The profile name button switches profiles.
+
+### Fixed
+
+- **Remote Control connects in every VS Code window.** With more than one window open on a computer,
+  only one of them connected to the relay; the others showed "Failed" or "Remote Control is running
+  in another window", and their chats never reached the phone. Every window with Remote Control on
+  now connects, and is listed under Devices. Each shared chat is answered by one window: the one it
+  was shared from, or the one it was most recently opened in.
+- **A chat renamed from the Remote Control list keeps its new name.** The list could show the old
+  name again for a few seconds after a rename.
+- A profile no longer stays marked "(edited)" after its effort is changed and then put back.
+
 ## [4.1.37]
 
 ### Fixed

@@ -346,8 +346,11 @@ export type RelayLinkOptions = {
 	watchMs?: number
 	/** The longest wait between tries while the relay keeps failing; thirty seconds unless set. */
 	backoffCeilingMs?: number
-	/** An event a paired device sent into one shared chat. */
-	onChatEvent?: (chatId: string, event: RelayEvent) => void
+	/**
+	 * An event a paired device sent into one shared chat, and which of the chat's queues it came from:
+	 * its own, or its second queue (`SECOND_QUEUE_SUFFIX`), which only a window on 4.1.38 or later reads.
+	 */
+	onChatEvent?: (chatId: string, event: RelayEvent, queue: "own" | "second") => void
 	/** A gap: the relay dropped events for one chat before they were read. */
 	onChatGap?: (chatId: string, dropped: number) => void
 	onStatus?: (status: RelayLinkStatus) => void
@@ -363,6 +366,20 @@ export type RelaySharedChat = { id: string; name: string }
 export type RelayDevice = { id: string; name: string; createdAt: number; lastUsedAt: number; lastSeenAt?: number }
 
 const DEFAULT_POLL_MS = 1500
+
+/**
+ * The ending of a chat's second queue: the queue a paired device sends into once it has a copy of the
+ * chat from a window on 4.1.38 or later. Only the window that holds the chat reads it; older windows know
+ * nothing of it, so nothing sent there can be taken by one of them.
+ */
+export const SECOND_QUEUE_SUFFIX = "-phone"
+
+/** The chat a queue id belongs to, and whether it is the chat's own queue or its second. */
+function queueOf(id: string): { chatId: string; queue: "own" | "second" } {
+	return id.endsWith(SECOND_QUEUE_SUFFIX)
+		? { chatId: id.slice(0, -SECOND_QUEUE_SUFFIX.length), queue: "second" }
+		: { chatId: id, queue: "own" }
+}
 /** Reported while the relay is reached but could not save a chat's data. */
 export const RELAY_CANNOT_SAVE = "relay_save_failed: the relay could not save its data"
 
@@ -522,7 +539,7 @@ export class RelayLink {
 	private readonly owned = new Set<string>()
 	/** The chats whose records named another window when the records were last read; this window writes none of them. */
 	private elsewhere = new Set<string>()
-	private readonly onChatEvent?: (chatId: string, event: RelayEvent) => void
+	private readonly onChatEvent?: (chatId: string, event: RelayEvent, queue: "own" | "second") => void
 	private readonly onChatGap?: (chatId: string, dropped: number) => void
 	private readonly onStatus?: (status: RelayLinkStatus) => void
 
@@ -530,11 +547,20 @@ export class RelayLink {
 	/** Shared chats by id, each with the inbound cursor the next poll continues from. */
 	/**
 	 * Shared chats by id: the inbound cursor the next poll continues from, the name it was registered
-	 * under, whether it is working as last sent, and the record last written for it to the chats store.
+	 * under, whether it is working as last sent, the record last written for it to the chats store, and
+	 * the cursor of its second queue and whether that queue is registered.
 	 */
 	private chats = new Map<
 		string,
-		{ name: string; cursor: number; registeredName: string | null; working: boolean; recorded: string }
+		{
+			name: string
+			cursor: number
+			registeredName: string | null
+			working: boolean
+			recorded: string
+			secondCursor: number
+			secondRegistered: boolean
+		}
 	>()
 	private status: RelayLinkStatus
 	private serverDetails: RelayServerDetails | null = null
@@ -826,12 +852,21 @@ export class RelayLink {
 		})
 	}
 
-	/** Brings the relay's list of shared chats in line with this machine's. */
+	/**
+	 * Brings the relay's list of shared chats in line with this machine's. A chat this window holds also
+	 * gets its second queue, for what the phone sends: registering it again keeps its queue, so a window
+	 * that takes a chat from another uses the same one.
+	 */
 	private async syncChats(): Promise<void> {
 		for (const [chatId, chat] of this.chats) {
 			if (chat.registeredName !== chat.name) {
 				await this.registerChat(chatId, chat.name)
 				chat.registeredName = chat.name
+			}
+			if (!chat.secondRegistered && this.holds(chatId)) {
+				await this.registerChat(`${chatId}${SECOND_QUEUE_SUFFIX}`, "")
+				chat.secondRegistered = true
+				chat.secondCursor = 0
 			}
 			await this.recordChat(chatId)
 		}
@@ -846,13 +881,11 @@ export class RelayLink {
 		if (!chat || !this.can("table") || this.elsewhere.has(chatId)) {
 			return
 		}
-		// A chat this window has not claimed, written for the first time, must not erase another window's
-		// claim on it: the records are read first, and a chat another window owns is left to that window.
-		if (this.windowId && !this.owned.has(chatId) && chat.recorded === "") {
-			await this.chatsOwnedElsewhere()
-			if (this.elsewhere.has(chatId)) {
-				return
-			}
+		// Only the window that holds a chat writes its record. A window that does not hold it writing a
+		// record with no window named would invite any window to claim the chat before its own window had
+		// recorded it.
+		if (this.windowId && !this.owned.has(chatId)) {
+			return
 		}
 		const value: { name: string; working: boolean; window?: string; computer?: ComputerIdentity; pending?: true } = {
 			name: chat.name,
@@ -886,9 +919,10 @@ export class RelayLink {
 
 	/**
 	 * This window takes the chat: its record names this window from now on, and the other windows' links
-	 * leave it out of their polls. A chat already owned is left as it is. Only with a window id, and only a
-	 * relay with a table keeps the record; without one every window polls every shared chat as before. A chat
-	 * not yet shared here, or a link not yet connected, writes the record when the chat is registered.
+	 * leave it out of their polls. A chat already held is left as it is. Only with a window id. A relay with
+	 * a table keeps the record; on one without, the chat is held by this window's own memory alone, and a
+	 * window polls only what it holds. A chat not yet shared here, or a link not yet connected, writes the
+	 * record when the chat is registered.
 	 */
 	async claimChat(chatId: string): Promise<void> {
 		if (!this.windowId || this.owned.has(chatId)) {
@@ -904,36 +938,75 @@ export class RelayLink {
 	}
 
 	/**
-	 * Which windows own which chats, as the chats store records them. Chats whose record names another
-	 * window are those this window must not poll. A failed read is logged and answers none, so every chat
-	 * is polled as it was.
+	 * Reads which window each shared chat's record names, and brings what this window holds in line with it:
+	 * a chat naming this window is held (also after a reload, when nothing is remembered); a chat naming
+	 * another window is that window's and is let go; a chat whose record names no window is claimed, so no
+	 * chat is left with no window to answer it. Two windows that claim the same chat both write; each reads
+	 * the records again before its next poll, and the one not named lets go. A failed read is logged and
+	 * changes nothing, so the window goes on polling only what it already holds. On a relay without a table
+	 * there are no records: a window holds only the chats shared from it or opened in it.
 	 */
-	private async chatsOwnedElsewhere(): Promise<Set<string>> {
-		const elsewhere = new Set<string>()
+	private async readOwnership(): Promise<void> {
 		if (!this.windowId || !this.can("table")) {
-			return elsewhere
+			return
 		}
+		let records: Record<string, { value?: { window?: unknown } }>
 		try {
 			const body = await this.request<{ records?: Record<string, { value?: { window?: unknown } }> }>(
 				"relay_store_read",
 				this.route("store", "chats"),
 				{ method: "GET", headers: this.headers() },
 			)
-			for (const [chatId, record] of Object.entries(body.records ?? {})) {
-				const window = record?.value?.window
-				if (typeof window === "string" && window !== "" && window !== this.windowId) {
-					elsewhere.add(chatId)
-					// Another window took it after this one did: it is no longer this window's.
-					this.owned.delete(chatId)
-				}
-			}
+			records = body.records ?? {}
 		} catch (error) {
 			Logger.warn(
-				`Relay could not read which window each chat belongs to, so every shared chat is polled: ${error instanceof Error ? error.message : String(error)}`,
+				`Relay could not read which window each chat belongs to, so only the chats this window already holds are polled: ${error instanceof Error ? error.message : String(error)}`,
 			)
+			return
+		}
+		const elsewhere = new Set<string>()
+		for (const [chatId, record] of Object.entries(records)) {
+			const window = record?.value?.window
+			if (typeof window === "string" && window !== "" && window !== this.windowId) {
+				elsewhere.add(chatId)
+				// Another window took it after this one did: it is no longer this window's.
+				this.owned.delete(chatId)
+			} else if (window === this.windowId) {
+				this.owned.add(chatId)
+			} else if (this.chats.has(chatId) && !this.owned.has(chatId)) {
+				// A record naming no window: this window takes the chat, and writes its name on the record.
+				this.owned.add(chatId)
+				const chat = this.chats.get(chatId)
+				if (chat) {
+					chat.recorded = ""
+				}
+			}
 		}
 		this.elsewhere = elsewhere
-		return elsewhere
+	}
+
+	/**
+	 * Writes the chat's record again naming this window, even when this window already holds it, so a
+	 * record that drifted is put right at once. Called when a paired device asks for the chat whole: the
+	 * request reached this window, so this window answers the chat. Only with a window id and a table.
+	 */
+	async renewClaim(chatId: string): Promise<void> {
+		const chat = this.chats.get(chatId)
+		if (!this.windowId || !chat) {
+			return
+		}
+		this.owned.add(chatId)
+		this.elsewhere.delete(chatId)
+		if (this.can("table")) {
+			chat.recorded = ""
+			await this.recordChat(chatId)
+			Logger.debug(`Relay ${this.status.host}: renewed this window's claim on chat ${chatId}`)
+		}
+	}
+
+	/** Whether this window answers for the chat: every shared chat without a window id, else only one it holds. */
+	holds(chatId: string): boolean {
+		return this.chats.has(chatId) && (this.windowId === "" || this.owned.has(chatId))
 	}
 
 	/**
@@ -1082,6 +1155,15 @@ export class RelayLink {
 						method: "POST",
 						headers: this.headers(),
 					}).catch((error) => Logger.warn(`Relay could not remove chat ${chatId}: ${String(error)}`))
+					// Its second queue goes with it; a chat never given one answers that nothing was there.
+					await this.request(
+						"relay_session_remove",
+						this.route("session", `${chatId}${SECOND_QUEUE_SUFFIX}`, "remove"),
+						{
+							method: "POST",
+							headers: this.headers(),
+						},
+					).catch((error) => Logger.warn(`Relay could not remove chat ${chatId}'s second queue: ${String(error)}`))
 					if (this.can("table")) {
 						await this.request("relay_store_remove", `${this.route("store", "chats", chatId)}&remove=1`, {
 							method: "POST",
@@ -1097,7 +1179,15 @@ export class RelayLink {
 			if (existing) {
 				existing.name = name
 			} else {
-				this.chats.set(chatId, { name, cursor: 0, registeredName: null, working: false, recorded: "" })
+				this.chats.set(chatId, {
+					name,
+					cursor: 0,
+					registeredName: null,
+					working: false,
+					recorded: "",
+					secondCursor: 0,
+					secondRegistered: false,
+				})
 				added.push(chatId)
 			}
 		}
@@ -1116,6 +1206,11 @@ export class RelayLink {
 			try {
 				await this.registerChat(chatId, chat.name)
 				chat.registeredName = chat.name
+				// Its second queue too, so a page that opens the chat at once can send into it.
+				if (this.holds(chatId)) {
+					await this.registerChat(`${chatId}${SECOND_QUEUE_SUFFIX}`, "")
+					chat.secondRegistered = true
+				}
 				await this.recordChat(chatId)
 			} catch (error) {
 				Logger.warn(
@@ -1848,12 +1943,18 @@ export class RelayLink {
 		}
 		try {
 			let cannotSave = false
-			const elsewhere = this.chats.size === 0 ? new Set<string>() : await this.chatsOwnedElsewhere()
+			if (this.chats.size > 0) {
+				await this.readOwnership()
+			}
 			await this.syncChats()
+			// A window asks only for the chats it holds, so exactly one window answers a chat.
 			const cursors: Record<string, number> = {}
 			for (const [chatId, chat] of this.chats) {
-				if (!elsewhere.has(chatId)) {
+				if (this.holds(chatId)) {
 					cursors[chatId] = chat.cursor
+					if (chat.secondRegistered) {
+						cursors[`${chatId}${SECOND_QUEUE_SUFFIX}`] = chat.secondCursor
+					}
 				}
 			}
 			await this.keepWindowRecord()
@@ -1869,30 +1970,40 @@ export class RelayLink {
 					headers: this.headers(),
 					body: JSON.stringify({ cursors }),
 				})
-				for (const chatId of body.missing ?? []) {
-					// The relay forgot this chat (it expired, or the relay was reinstalled): register it again.
+				for (const id of body.missing ?? []) {
+					// The relay forgot this chat, or its second queue (it expired, or the relay was
+					// reinstalled): it is registered again.
+					const { chatId, queue } = queueOf(id)
 					const chat = this.chats.get(chatId)
-					if (chat) {
+					if (chat && queue === "second") {
+						chat.secondRegistered = false
+						chat.secondCursor = 0
+					} else if (chat) {
 						chat.registeredName = null
 						chat.cursor = 0
 					}
 				}
-				for (const [chatId, result] of Object.entries(body.sessions ?? {})) {
+				for (const [id, result] of Object.entries(body.sessions ?? {})) {
 					// The relay could not empty this chat's queue; it handed out nothing and keeps the
 					// events for the next poll. Reported, so the failure is not silent.
 					if (result.error === "relay_save_failed") {
 						cannotSave = true
 					}
+					const { chatId, queue } = queueOf(id)
 					const chat = this.chats.get(chatId)
 					if (!chat) {
 						continue
 					}
-					chat.cursor = result.cursor ?? chat.cursor
+					if (queue === "second") {
+						chat.secondCursor = result.cursor ?? chat.secondCursor
+					} else {
+						chat.cursor = result.cursor ?? chat.cursor
+					}
 					if (result.dropped && result.dropped > 0) {
 						this.onChatGap?.(chatId, result.dropped)
 					}
 					for (const event of result.events ?? []) {
-						this.onChatEvent?.(chatId, event)
+						this.onChatEvent?.(chatId, event, queue)
 					}
 				}
 			}

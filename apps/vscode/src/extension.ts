@@ -21,9 +21,10 @@ import { createClineAPI } from "./exports"
 import "./utils/path" // necessary to have access to String.prototype.toPosix
 import path from "node:path"
 import { RIPGREP_PATH_ENV, resolveCompactionTriggerTokens } from "@cline/core"
+import { isChatModePreset, MODE_ACTIONS, type ModeAction } from "@shared/chat-modes"
 import { ResolveModelInfoRequest } from "@shared/proto/cline/models"
-import { AutoApprovalSettingsRequest } from "@shared/proto/cline/state"
 import { AskResponseRequest, NewTaskRequest } from "@shared/proto/cline/task"
+import { isOpenaiReasoningEffort } from "@shared/storage/types"
 import type { ExtensionContext } from "vscode"
 import { HostProvider } from "@/hosts/host-provider"
 import { vscodeHostBridgeClient } from "@/hosts/vscode/hostbridge/client/host-grpc-client"
@@ -37,15 +38,15 @@ import { fixWithCline } from "./core/controller/commands/fixWithCline"
 import { improveWithCline } from "./core/controller/commands/improveWithCline"
 import { resolveModelInfo } from "./core/controller/models/resolveModelInfo"
 import {
-	REMOTE_AUTO_APPROVE_ACTIONS,
-	readModeAndProvider,
-	readRemoteAutoApprove,
-	withRemoteAutoApproveChange,
-} from "./core/controller/remoteControl/remoteChatSettings"
+	readRemoteChatMode,
+	setRemoteChatAction,
+	setRemoteChatEffort,
+	setRemoteChatPreset,
+} from "./core/controller/remoteControl/remoteChatMode"
+import { readModeProvider } from "./core/controller/remoteControl/remoteChatSettings"
 import { remoteControlManager } from "./core/controller/remoteControl/remoteControlManager"
 import { windowIdFrom } from "./core/controller/remoteControl/windowId"
 import { hasWhatsNewNotes } from "./core/controller/state/getStateToPostToWebview"
-import { updateAutoApprovalSettings } from "./core/controller/state/updateAutoApprovalSettings"
 import { askResponse } from "./core/controller/task/askResponse"
 import { newTask } from "./core/controller/task/newTask"
 import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
@@ -159,6 +160,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	// surface, so the composer badge carries the host's truth rather than the last thing this window
 	// happened to ask for.
 	remoteControlManager.setStatusListener(() => void webview.controller.postStateToWebview())
+	// Cline Cubed: a chat started or resumed in this window is this window's to answer from a paired device.
+	webview.controller.setChatOpenedListener((chatId) => void remoteControlManager.chatOpened(chatId))
 	// Cline Cubed: a shared chat is read and driven from a paired device through the same paths the chat
 	// panel uses: a message goes in as its Send button sends it, a decision as its Approve and Deny
 	// buttons send it, a rename as VS Code's own rename.
@@ -188,10 +191,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		rename: (chatId, name) => webview.controller.setTaskTitle(chatId, name),
 		notice: (chatId, text) => webview.controller.addChatNotice(chatId, text),
 		imageLimits: async () => imageLimitsFromSettings(webview.controller.stateManager),
-		contextLimits: async () => {
-			// The model in use for the current mode, resolved the way VS Code's chat header resolves it.
-			// Cline Cubed: read from the state manager, never from the whole state (see remoteChatSettings.ts).
-			const { mode, providerId } = readModeAndProvider(webview.controller.stateManager)
+		contextLimits: async (chatMode) => {
+			// The model a mode uses, resolved the way VS Code's chat header resolves it. Cline Cubed: each
+			// chat has its own mode; with none named, the mode a new chat starts with.
+			const mode = chatMode ?? webview.controller.getNewChatModeState().mode
+			const providerId = readModeProvider(webview.controller.stateManager, mode)
 			const resolved = await resolveModelInfo(webview.controller, ResolveModelInfoRequest.create({ providerId, mode }))
 			const window = Number(resolved.modelInfo?.contextWindow ?? 0)
 			return { window, compactAt: window > 0 ? (resolveCompactionTriggerTokens({ contextWindow: window }) ?? 0) : 0 }
@@ -210,20 +214,29 @@ export async function activate(context: vscode.ExtensionContext) {
 			await webview.controller.compactTask()
 			return ""
 		},
-		getAutoApprove: async () => {
-			// Cline Cubed: the 500 ms pump asks this; read the setting itself, never the whole state.
-			return readRemoteAutoApprove(webview.controller.stateManager)
+		// Cline Cubed: each chat has its own mode and five auto-approve options. The 500 ms pump asks for
+		// them; they are read from the chat's held mode, never from the whole state. With no chat named
+		// (a new chat not started yet), the mode a new chat starts with.
+		getAutoApprove: async (chatId) => {
+			const state = chatId ? await webview.controller.loadChatModeState(chatId) : webview.controller.getNewChatModeState()
+			return { ...state.actions }
 		},
-		setAutoApprove: async (action, enabled) => {
-			if (!(REMOTE_AUTO_APPROVE_ACTIONS as readonly string[]).includes(action)) {
+		setAutoApprove: async (chatId, action, enabled) => {
+			if (!(MODE_ACTIONS as readonly string[]).includes(action)) {
 				return
 			}
-			// The same handler VS Code's own Auto-approve bar reaches; the whole settings object is sent
-			// so no other choice is reset by the change.
-			await updateAutoApprovalSettings(
-				webview.controller,
-				AutoApprovalSettingsRequest.create(withRemoteAutoApproveChange(webview.controller.stateManager, action, enabled)),
-			)
+			await setRemoteChatAction(webview.controller, chatId, action as ModeAction, enabled)
+		},
+		chatMode: (chatId) => readRemoteChatMode(webview.controller, chatId),
+		setChatPreset: async (chatId, preset) => {
+			if (isChatModePreset(preset)) {
+				await setRemoteChatPreset(webview.controller, chatId, preset)
+			}
+		},
+		setChatEffort: async (chatId, effort) => {
+			if (isOpenaiReasoningEffort(effort)) {
+				await setRemoteChatEffort(webview.controller, chatId, effort)
+			}
 		},
 		// The same switch VS Code's chat box reads; on unless it was turned off.
 		consentSuggestionEnabled: async () =>

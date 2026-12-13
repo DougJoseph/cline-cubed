@@ -152,12 +152,13 @@ export async function updateApiConfiguration(controller: Controller, request: Up
 		}
 
 		// Cline Cubed: the new model shim reaches EVERY live chat immediately — a settings
-		// change is account-wide, not a fact about whichever chat is focused.
+		// change is account-wide, not a fact about whichever chat is focused. Each chat is in its
+		// own mode, so each gets the model of its own mode.
 		{
-			const currentMode = controller.stateManager.getGlobalSettingsKey("mode")
-			const modelId = resolveActiveModelIdFromApiConfiguration(controller.stateManager.getApiConfiguration(), currentMode)
+			const apiConfiguration = controller.stateManager.getApiConfiguration()
 			controller.applyToLiveTasks((task) => {
-				task.api = createTaskApiModelShim(modelId)
+				const chatMode = controller.getChatModeState(task.taskId).mode
+				task.api = createTaskApiModelShim(resolveActiveModelIdFromApiConfiguration(apiConfiguration, chatMode))
 			})
 		}
 

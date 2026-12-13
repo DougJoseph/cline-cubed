@@ -106,10 +106,27 @@ body.in-chat .brand{display:none}
 .reply li{margin:.15rem 0}
 .reply code{font-family:ui-monospace,monospace;font-size:.9em;background:var(--code-bg);padding:.1rem .35rem;border-radius:4px}
 .reply pre.box code{background:none;padding:0}
-.auto-line{display:block;width:100%;text-align:left;background:none;border:0;padding:0 .2rem .45rem;margin:0;font-size:var(--fs-small);color:var(--muted);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .switch-row{display:flex;align-items:center;justify-content:space-between;padding:.6rem 0;border-bottom:1px solid var(--border)}
 .switch-row button{min-width:4.5rem;border-radius:999px;margin:0}
 .switch-row button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.mode-icon svg{width:1em;height:1em;vertical-align:-.15em;margin-right:.35em}
+.switch-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:1rem}
+.switch-grid .switch-row{padding:.45rem 0;border-bottom:0;gap:.5rem;min-width:0}
+.switch-grid .switch-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.switch-grid .switch-row button{min-width:3.5rem}
+.effort-head .effort-level{text-transform:none;letter-spacing:0}
+.preset-row{display:flex;align-items:flex-start;gap:.6rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:.6rem .5rem;margin:0;color:inherit;cursor:pointer}
+.preset-row[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 14%,transparent);border-radius:10px;border-bottom-color:transparent}
+.preset-row .preset-text{flex:1;min-width:0}
+.preset-row .preset-name{display:block;font-weight:600}
+.preset-row .preset-desc{display:block;font-size:var(--fs-small);color:var(--muted)}
+.preset-row .preset-mark{width:1.2rem;text-align:right}
+.preset-row.pending{opacity:.5}
+.sheet-sub{margin:1rem 0 .2rem;font-size:var(--fs-small);color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.effort-row{display:flex;flex-wrap:wrap;gap:.4rem;padding:.4rem 0}
+.effort-row button{border-radius:999px;margin:0;min-width:3.5rem}
+.effort-row button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.effort-row button.pending{opacity:.5}
 .reply.you{background:var(--cred-bg);border-radius:var(--radius);padding:.65rem .9rem;margin-left:2.5rem}
 .reply.done{border-left:3px solid var(--ok);padding-left:.75rem}
 .reply.error{color:var(--fail)}
@@ -176,7 +193,9 @@ pre.box{background:var(--code-bg);border:1px solid var(--border);border-radius:v
 .composer button.quiet{background:none;color:var(--muted);border:1px solid var(--border);font-weight:400}
 .composer button.quiet:hover{color:var(--fg)}
 .composer .suggestion-tab{font-size:.72rem}
-.composer .mic svg,.composer #attach svg{width:1.05rem;height:1.05rem;display:block}
+.composer .mic svg,.composer #attach svg,.composer #mode-button svg{width:1.05rem;height:1.05rem;display:block}
+.composer #mode-button .mode-icon svg{margin:0}
+.composer #mode-button.pending{opacity:.5}
 .composer .mic.listening{color:var(--accent-fg);background:var(--accent);border-color:var(--accent);animation:listen 1.4s ease-in-out infinite}
 @keyframes listen{50%{opacity:.6}}
 .attachments{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 .45rem}
@@ -274,7 +293,6 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		<div class="bar dock"><div class="bar-inner">
 			<button type="button" id="context-bar" class="context-bar hidden"></button>
 			<div id="working" class="working hidden"><span class="dots"><span></span><span></span><span></span></span>Working&hellip;</div>
-			<button type="button" id="auto" class="auto-line hidden"></button>
 			<div id="attachments" class="attachments hidden"></div>
 			<form id="composer" class="composer">
 				<button type="button" id="attach" class="icon-button quiet" aria-label="Add images" title="Add images"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
@@ -282,6 +300,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				<textarea id="message-input" rows="1" placeholder="Message this chat"></textarea>
 				<button type="button" id="suggestion-tab" class="icon-button quiet suggestion-tab hidden" aria-label="Use the suggested reply" title="Press Tab to put the suggested reply in the box">Tab</button>
 				<button type="button" id="mic" class="icon-button quiet mic hidden" aria-label="Talk to text" title="Talk to text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><path d="M12 17v4"></path></svg></button>
+				<button type="button" id="mode-button" class="icon-button quiet hidden" aria-label="Mode" title="Mode"></button>
 				<button type="submit" class="icon-button" aria-label="Send">&uarr;</button>
 			</form>
 			<p id="composer-note" class="composer-note hidden" role="status"></p>
@@ -295,7 +314,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 (function () {
 	var base = location.pathname.replace(/[^/]*$/, "");
 	var views = { pair: el("pair-view"), list: el("list-view"), chat: el("chat-view") };
-	var state = { chatId: "", cursor: 0, stamp: "", emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [], drawn: {}, more: false, wholeFor: "", earlierFor: "", earlierTimer: null, parts: null, keepPlace: false, listChats: [], listGrouped: false, listQuery: "", chatComputers: {}, listWindows: [], newChatAsked: "", movedTo: "" };
+	var state = { chatId: "", cursor: 0, stamp: "", newer: false, emptyPolls: 0, gone: false, messages: [], working: false, autoApprove: null, meta: null, wholeNeeded: false, timer: null, listTimer: null, listEditing: null, epoch: 0, sending: 0, attachments: [], drawn: {}, more: false, wholeFor: "", earlierFor: "", earlierTimer: null, parts: null, keepPlace: false, listChats: [], listGrouped: false, listQuery: "", chatComputers: {}, listWindows: [], newChatAsked: "", movedTo: "" };
 	/**
 	 * Cline Cubed: how this phone loads a chat, chosen in the menu and kept in localStorage as the theme is:
 	 * "latest" (the latest messages, earlier ones as the reader nears the top) or "all" (every message at
@@ -351,7 +370,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	// After ten seconds the tap says it is still waiting; only after thirty does it give up.
 	var PENDING_WAIT_MS = 10000;
 	var PENDING_MS = 30000;
-	var pending = { auto: {}, decision: null, rename: null, compact: null, message: null };
+	var pending = { auto: {}, mode: null, effort: null, decision: null, rename: null, compact: null, message: null };
 	// A message the relay took that VS Code has not shown yet: after ten seconds the page says it is still
 	// waiting, after thirty that VS Code is not taking messages; it stops watching after ten minutes.
 	var MESSAGE_GIVE_UP_MS = 600000;
@@ -724,7 +743,11 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	 */
 	function loadChats() {
 		var listed = function () {
-			return api("chats").then(function (body) { return { grouped: false, chats: body.chats || [] }; });
+			// A chat's second queue is on the relay's own list too; it is not a chat.
+			return api("chats").then(function (body) {
+				var chats = (body.chats || []).filter(function (chat) { return !/-phone$/.test(String(chat.id)); });
+				return { grouped: false, chats: chats };
+			});
 		};
 		return api("store/chats").then(function (body) {
 			if (!body || !body.records) { return listed(); }
@@ -983,10 +1006,14 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		form.onsubmit = function (event) {
 			event.preventDefault();
 			var name = input.value.trim();
+			// The chat is not open here, so which window's copies it last had is not known: the rename goes
+			// to both of the chat's queues, and naming a chat the same twice does no harm.
+			var rename = { events: [{ kind: "rename", payload: { name: name }, sentAt: Date.now() }] };
+			var toSecond = api("session/" + chat.id + SECOND_QUEUE + "/inbound", { method: "POST", body: rename, quiet: true }).catch(function () { return null; });
 			api("session/" + chat.id + "/inbound", {
 				method: "POST",
-				body: { events: [{ kind: "rename", payload: { name: name }, sentAt: Date.now() }] }
-			}).then(done).catch(function (error) {
+				body: rename
+			}).then(function () { return toSecond; }).then(done).catch(function (error) {
 				state.listEditing = null;
 				handleFailure(error);
 			});
@@ -1269,7 +1296,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		state.newChatAsked = "";
 		state.movedTo = "";
 		show("chat");
-		pending = { auto: {}, decision: null, rename: null, compact: null, message: null };
+		pending = { auto: {}, mode: null, effort: null, decision: null, rename: null, compact: null, message: null };
 		state.meta = null;
 		el("chat-title").classList.remove("pending");
 		state.chatId = chatId;
@@ -1289,6 +1316,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		var epoch = state.epoch;
 		state.gone = false;
 		state.stamp = "";
+		state.newer = false;
 		openWhole(epoch);
 	}
 
@@ -1323,6 +1351,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			// Cline Cubed: the request is named, and says how much of the chat this phone loads; the chat
 			// whole that answers it carries that name, and any other is another device's.
 			state.wholeFor = newRequestId();
+			state.wholeNeeded = false;
 			state.earlierFor = "";
 			state.parts = null;
 			return send({ kind: "sync", payload: { label: DISPLAY_LABEL, want: loadMode(), requestId: state.wholeFor } });
@@ -1350,6 +1379,28 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Two versions of Cline Cubed can send the same chat: a window on 4.1.38 or later puts the chat's mode
+	 * in every whole chat, update, title and stamp, and a window on an older version, which goes on sending
+	 * a chat it sent before, puts it in none. Once one with the mode has come for the open chat, every one
+	 * without it is left out. Until then they are all taken: a chat only an older window sends is shown as
+	 * before. A window on 4.1.38 or later that stops answering the chat says so (a "letGo" event); the page then
+	 * starts afresh and asks for the chat whole, so it follows a chat that moved to an older window.
+	 */
+	var MODE_KINDS = { snapshot: true, update: true, title: true, stamp: true };
+	function carriesMode(event) {
+		var payload = event.payload || {};
+		return !!(payload.chatMode || (payload.meta && payload.meta.chatMode));
+	}
+	function withoutOlderCopies(events) {
+		return events.filter(function (event) {
+			if (event.kind === "letGo") { state.newer = false; state.wholeNeeded = true; return false; }
+			if (!MODE_KINDS[event.kind]) { return true; }
+			if (carriesMode(event)) { state.newer = true; return true; }
+			return !state.newer;
+		});
 	}
 
 	/**
@@ -1382,9 +1433,26 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		state.timer = setTimeout(function () { poll(epoch); }, ms !== undefined ? ms : (Date.now() < (state.fastUntil || 0) ? 330 : 1500));
 	}
 
+	/**
+	 * The queue what this page sends goes to. Once a copy of the open chat carrying its mode has come, the
+	 * window that holds the chat is on a build that reads the chat's second queue, which no older window
+	 * reads, so a mode, effort, message or anything else sent there reaches that window only. Before that,
+	 * and on a relay that has no second queue for the chat, the chat's own queue.
+	 */
+	var SECOND_QUEUE = "-phone";
+	function inboundRoute(chatId, own) {
+		return "session/" + chatId + (own || !state.newer ? "" : SECOND_QUEUE) + "/inbound";
+	}
+
 	function send(event) {
 		event.sentAt = Date.now();
-		return api("session/" + state.chatId + "/inbound", { method: "POST", body: { events: [event] } });
+		var chatId = state.chatId;
+		var body = { events: [event] };
+		var second = state.newer;
+		return api(inboundRoute(chatId), { method: "POST", body: body, quiet: second }).catch(function (error) {
+			if (!second || !error || error.code !== "session_not_found") { throw error; }
+			return api(inboundRoute(chatId, true), { method: "POST", body: body });
+		});
 	}
 
 	function poll(epoch) {
@@ -1397,7 +1465,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		api("session/" + state.chatId + "/outbound", {}, "&cursor=" + state.cursor).then(function (body) {
 			if (state.pollingEpoch === epoch) { state.polling = false; }
 			if (epoch !== state.epoch) { return; }
-			var events = body.events || [];
+			var events = withoutOlderCopies(body.events || []);
 			// Cline Cubed: a reload that does not happen leaves the page working on, so polling goes on.
 			reloadForNewCode(events);
 			// The relay did not have the chat and has it again, so its record was made anew; or an event
@@ -1455,7 +1523,27 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	}
 
 	function hasPending() {
-		return Object.keys(pending.auto).length > 0 || !!pending.decision || !!pending.rename || !!pending.compact || !!pending.message;
+		return Object.keys(pending.auto).length > 0 || !!pending.mode || !!pending.effort || !!pending.decision || !!pending.rename || !!pending.compact || !!pending.message;
+	}
+
+	/**
+	 * A mode, effort or auto-approve change sent again while it has not shown up: one lost on its way (the
+	 * connection dropped after the relay handed it out) then still arrives. Setting the same value twice
+	 * does no harm. Messages and answers are never sent again.
+	 */
+	var RESEND_MS = 3000;
+	/**
+	 * Whether a setting change's send failed for a reason sending again cannot fix: this device is not
+	 * paired, or the chat is not shared. Any other failure (the relay not reached, a dropped connection)
+	 * leaves the change waiting, and it is sent again until it shows up or its time runs out.
+	 */
+	function settingRefused(error) {
+		return !!error && (error.code === "not_paired" || error.code === "session_not_found");
+	}
+	function resendIfDue(entry, now) {
+		if (!entry || !entry.event || now - entry.sentAt < RESEND_MS || now - entry.at > PENDING_MS) { return; }
+		entry.sentAt = now;
+		send({ kind: entry.event.kind, payload: entry.event.payload }).catch(function () {});
 	}
 
 	/** Drops what the chat has confirmed, and gives up on what took too long, saying so. */
@@ -1467,12 +1555,38 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			if (state.autoApprove && !!state.autoApprove[id] === entry.value) {
 				delete pending.auto[id];
 				if (sheet.noteWait) { sheet.note = ""; sheet.noteWait = false; }
-			} else if (now - entry.at > PENDING_WAIT_MS && now - entry.at <= PENDING_MS && !sheet.note) {
+				return;
+			}
+			resendIfDue(entry, now);
+			if (now - entry.at > PENDING_WAIT_MS && now - entry.at <= PENDING_MS && !sheet.note) {
 				sheet.note = "Still waiting on VS Code\u2026";
 				sheet.noteWait = true;
 				expired = true;
 			} else if (now - entry.at > PENDING_MS) {
 				delete pending.auto[id];
+				sheet.note = "Couldn't change " + entry.label + ". Try again.";
+				sheet.noteWait = false;
+				expired = true;
+			}
+		});
+		// A preset or an effort chosen here waits, half-opaque, until the chat's mode shows it.
+		["mode", "effort"].forEach(function (kind) {
+			var entry = pending[kind];
+			if (!entry) { return; }
+			var chatMode = state.meta && state.meta.chatMode;
+			var confirmed = chatMode && (kind === "mode" ? chatMode.preset === entry.value : chatMode.effort === entry.value);
+			if (confirmed) {
+				pending[kind] = null;
+				if (sheet.noteWait) { sheet.note = ""; sheet.noteWait = false; }
+				return;
+			}
+			resendIfDue(entry, now);
+			if (now - entry.at > PENDING_WAIT_MS && now - entry.at <= PENDING_MS && !sheet.note) {
+				sheet.note = "Still waiting on VS Code\u2026";
+				sheet.noteWait = true;
+				expired = true;
+			} else if (now - entry.at > PENDING_MS) {
+				pending[kind] = null;
 				sheet.note = "Couldn't change " + entry.label + ". Try again.";
 				sheet.noteWait = false;
 				expired = true;
@@ -2199,13 +2313,62 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		return true;
 	}
 
-	/** One quiet line above the message box, as VS Code places it; tapping it opens the switches. */
+	// The mode icons, as VS Code's mode button draws them (lucide: hand, code-xml, scroll-text, zap,
+	// sliders-horizontal).
+	var MODE_ICON_PATHS = {
+		manual: '<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
+		acceptEdits: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+		plan: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+		fullAuto: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+		custom: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>'
+	};
+
+	/** A mode's icon, from the fixed table above; an unknown name draws none. */
+	function modeIcon(name) {
+		var holder = document.createElement("span");
+		holder.className = "mode-icon";
+		if (Object.prototype.hasOwnProperty.call(MODE_ICON_PATHS, name)) {
+			holder.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + MODE_ICON_PATHS[name] + "</svg>";
+		}
+		return holder;
+	}
+
+	/** The chat's mode as the extension last sent it, or null from an extension that sends none. */
+	function chatMode() {
+		return (state.meta && state.meta.chatMode) || null;
+	}
+
+	/** The name of a mode, from the table the extension sends. */
+	function modeLabel(name) {
+		var mode = chatMode();
+		return mode && mode.modes && mode.modes[name] ? mode.modes[name].label : name;
+	}
+
+	/**
+	 * The round mode button inside the message box, between the mic and Send, as VS Code places its mode
+	 * button beside Send: the chat's mode icon only; its name is its label. Tapping it opens the sheet.
+	 * Each chat has its own mode.
+	 */
 	function renderAuto() {
-		var line = el("auto");
-		if (!state.autoApprove) { line.classList.add("hidden"); return; }
-		var on = AUTO_ACTIONS.filter(function (action) { return effectiveAuto(action.id); }).map(function (action) { return action.label; });
-		line.textContent = "Auto-approve: " + (on.length ? on.join(", ") : "none") + "  \u203A";
-		line.classList.remove("hidden");
+		var button = el("mode-button");
+		var mode = chatMode();
+		button.textContent = "";
+		if (!mode) {
+			// An older Cline Cubed sends no mode, only the Auto-approve switches.
+			if (!state.autoApprove) { button.classList.add("hidden"); return; }
+			button.appendChild(modeIcon("custom"));
+			button.setAttribute("aria-label", "Auto-approve");
+			button.setAttribute("title", "Auto-approve");
+			button.classList.remove("pending");
+			button.classList.remove("hidden");
+			return;
+		}
+		var name = pending.mode ? pending.mode.value : mode.preset;
+		button.appendChild(modeIcon(name));
+		button.setAttribute("aria-label", "Mode: " + modeLabel(name));
+		button.setAttribute("title", "Mode: " + modeLabel(name));
+		button.classList.toggle("pending", !!pending.mode);
+		button.classList.remove("hidden");
 	}
 
 	/** A switch's value as the person last set it: the pending tap, or the chat's confirmed setting. */
@@ -2224,19 +2387,78 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		renderSheet(layout());
 	}
 
-	/** The five switches, which apply to every chat, changed through the same path as VS Code's bar. */
+	/**
+	 * The chat's mode: the presets, the five Auto-approve switches and the effort levels, the same
+	 * contents as VS Code's mode popup. Each change goes through the same per-chat path VS Code's uses.
+	 */
 	function renderAutoSheet(box) {
-		box.appendChild(sheetHead("\u2715", "Close", closeSheet, "Auto-approve"));
-		var note = document.createElement("p");
-		note.className = "notice";
-		note.textContent = "These apply to every chat.";
-		box.appendChild(note);
+		var mode = chatMode();
+		// The mode button shows only an icon, so the sheet's title names the mode.
+		box.appendChild(
+			sheetHead("\u2715", "Close", closeSheet, mode ? "Mode: " + modeLabel(pending.mode ? pending.mode.value : mode.preset) : "Auto-approve"),
+		);
+		if (!mode) {
+			// An older extension sends no mode; there the switches apply to every chat.
+			var note = document.createElement("p");
+			note.className = "notice";
+			note.textContent = "These apply to every chat.";
+			box.appendChild(note);
+		}
 		if (sheet.note) {
 			var failed = document.createElement("p");
 			failed.className = "sheet-note";
 			failed.textContent = sheet.note;
 			box.appendChild(failed);
 		}
+		if (mode) {
+			var current = pending.mode ? pending.mode.value : mode.preset;
+			(mode.presets || []).forEach(function (preset) {
+				var info = (mode.modes && mode.modes[preset]) || { label: preset, description: "" };
+				var row = document.createElement("button");
+				row.type = "button";
+				row.className = "preset-row" + (pending.mode && pending.mode.value === preset ? " pending" : "");
+				row.disabled = !!pending.mode;
+				row.setAttribute("aria-pressed", current === preset ? "true" : "false");
+				row.appendChild(modeIcon(preset));
+				var text = document.createElement("span");
+				text.className = "preset-text";
+				var name = document.createElement("span");
+				name.className = "preset-name";
+				name.textContent = info.label;
+				var description = document.createElement("span");
+				description.className = "preset-desc";
+				description.textContent = info.description;
+				text.appendChild(name);
+				text.appendChild(description);
+				row.appendChild(text);
+				var mark = document.createElement("span");
+				mark.className = "preset-mark";
+				mark.textContent = current === preset ? "\u2713" : "";
+				row.appendChild(mark);
+				row.onclick = function () {
+					pending.mode = { value: preset, at: Date.now(), label: info.label, event: { kind: "mode", payload: { preset: preset } }, sentAt: Date.now() };
+					sheet.note = "";
+					render();
+					send({ kind: "mode", payload: { preset: preset } }).then(hurry).catch(function (error) {
+						if (settingRefused(error)) {
+							pending.mode = null;
+							sheet.note = "Couldn't change " + info.label + ". Try again.";
+							render();
+						}
+						handleFailure(error);
+					});
+				};
+				box.appendChild(row);
+			});
+			var autoHead = document.createElement("p");
+			autoHead.className = "sheet-sub";
+			autoHead.textContent = "Auto-approve";
+			box.appendChild(autoHead);
+		}
+		// Two switches to a row, so the effort levels below fit without scrolling.
+		var grid = document.createElement("div");
+		grid.className = "switch-grid";
+		box.appendChild(grid);
 		AUTO_ACTIONS.forEach(function (action) {
 			var on = effectiveAuto(action.id);
 			var waiting = !!pending.auto[action.id];
@@ -2252,20 +2474,60 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			button.setAttribute("aria-pressed", on ? "true" : "false");
 			button.onclick = function () {
 				// The switch moves at once, half-opaque, until the chat confirms it.
-				pending.auto[action.id] = { value: !on, at: Date.now(), label: action.label };
+				pending.auto[action.id] = { value: !on, at: Date.now(), label: action.label, event: { kind: "autoApprove", payload: { action: action.id, enabled: !on } }, sentAt: Date.now() };
 				sheet.note = "";
 				render();
 				send({ kind: "autoApprove", payload: { action: action.id, enabled: !on } }).then(hurry).catch(function (error) {
-					delete pending.auto[action.id];
-					sheet.note = "Couldn't change " + action.label + ". Try again.";
-					render();
+					if (settingRefused(error)) {
+						delete pending.auto[action.id];
+						sheet.note = "Couldn't change " + action.label + ". Try again.";
+						render();
+					}
 					handleFailure(error);
 				});
 			};
 			row.appendChild(label);
 			row.appendChild(button);
-			box.appendChild(row);
+			grid.appendChild(row);
 		});
+		if (mode && mode.effortLevels && mode.effortLevels.length) {
+			var chosen = pending.effort ? pending.effort.value : mode.effort;
+			// The level beside the word, as VS Code's effort row shows it.
+			var effortHead = document.createElement("p");
+			effortHead.className = "sheet-sub effort-head";
+			effortHead.appendChild(document.createTextNode("Effort "));
+			var effortLevel = document.createElement("span");
+			effortLevel.className = "effort-level";
+			effortLevel.textContent = "(" + (chosen ? (chosen === "none" ? "No Effort" : chosen.charAt(0).toUpperCase() + chosen.slice(1)) : "Model default") + ")";
+			effortHead.appendChild(effortLevel);
+			box.appendChild(effortHead);
+			var levels = document.createElement("div");
+			levels.className = "effort-row";
+			mode.effortLevels.forEach(function (level) {
+				var label = level === "none" ? "No Effort" : level.charAt(0).toUpperCase() + level.slice(1);
+				var button = document.createElement("button");
+				button.type = "button";
+				button.textContent = label;
+				button.className = (chosen === level ? "on" : "") + (pending.effort && pending.effort.value === level ? " pending" : "");
+				button.disabled = !!pending.effort;
+				button.setAttribute("aria-pressed", chosen === level ? "true" : "false");
+				button.onclick = function () {
+					pending.effort = { value: level, at: Date.now(), label: "the effort", event: { kind: "effort", payload: { effort: level } }, sentAt: Date.now() };
+					sheet.note = "";
+					render();
+					send({ kind: "effort", payload: { effort: level } }).then(hurry).catch(function (error) {
+						if (settingRefused(error)) {
+							pending.effort = null;
+							sheet.note = "Couldn't change the effort. Try again.";
+							render();
+						}
+						handleFailure(error);
+					});
+				};
+				levels.appendChild(button);
+			});
+			box.appendChild(levels);
+		}
 	}
 
 	function formatTokens(n) {
@@ -2783,7 +3045,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		var imageId = newImageId();
 		return base64Of(blob).then(function (data) {
 			var event = { kind: "image", payload: { imageId: imageId, mime: "image/jpeg", data: data }, sentAt: Date.now() };
-			return fetch(base + "index.php?route=" + encodeURIComponent("session/" + state.chatId + "/inbound"), {
+			return fetch(base + "index.php?route=" + encodeURIComponent(inboundRoute(state.chatId)), {
 				method: "POST",
 				credentials: "same-origin",
 				headers: { "Content-Type": "application/json" },
@@ -3019,7 +3281,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		el("theme-toggle").click();
 	};
 
-	el("auto").onclick = openAutoSheet;
+	el("mode-button").onclick = openAutoSheet;
 
 	// A tap anywhere outside the menu, or on its own button again, closes it.
 	document.addEventListener("click", function (event) {

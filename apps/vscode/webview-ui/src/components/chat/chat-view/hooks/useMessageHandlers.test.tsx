@@ -46,6 +46,12 @@ vi.mock("@shared/proto/cline/common", () => ({
 	StringRequest: { create: (x: unknown) => x },
 }))
 
+// The send path names the new chat's mode with the proto enum; the real state module pulls in
+// every service definition, which this file's narrow `common` mock cannot satisfy.
+vi.mock("@shared/proto/cline/state", () => ({
+	PlanActMode: { PLAN: 0, ACT: 1 },
+}))
+
 // useExtensionState supplies turnState (+ backgroundCommandRunning) to the hook, and — since
 // 2026-09-02 — the id of the chat this surface is bound to. A surface bound to a chat that has no
 // messages yet continues that chat rather than starting another one, so the send path asks for it

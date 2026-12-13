@@ -1,5 +1,6 @@
 import { type ModelInfo, openAiModelInfoSafeDefaults } from "@shared/api"
 import { StringRequest } from "@shared/proto/cline/common"
+import { takesReasoningEffort } from "@shared/reasoning-effort-support"
 import type { Mode } from "@shared/storage/types"
 import { isClaudeOpusAdaptiveThinkingModel, resolveClaudeOpusAdaptiveThinking } from "@shared/utils/reasoning-support"
 import { VSCodeLink, VSCodeTextField } from "@vscode/webview-ui-toolkit/react"
@@ -232,9 +233,11 @@ const OpenRouterModelPicker: React.FC<OpenRouterModelPickerProps> = ({ isPopup, 
 	// Read the raw snapshot field (not the hook's default-info fallback) so an
 	// id that is absent from the catalog never inherits reasoning support from
 	// placeholder metadata.
-	const showReasoningEffort =
-		showAdaptiveThinkingEffort ||
-		(openRouterModels[selectedModelId] ?? modeFields.openRouterModelInfo)?.supportsReasoning === true
+	const showReasoningEffort = takesReasoningEffort({
+		providerId: "openrouter",
+		modelId: selectedModelId,
+		supportsReasoning: (openRouterModels[selectedModelId] ?? modeFields.openRouterModelInfo)?.supportsReasoning,
+	})
 	const handleReasoningEffortChange = (effort: string) => {
 		void write({
 			reasoning: { enabled: effort !== "none", effort: effort !== "none" ? effort : undefined },
@@ -339,8 +342,8 @@ const OpenRouterModelPicker: React.FC<OpenRouterModelPickerProps> = ({ isPopup, 
 							defaultEffort={showAdaptiveThinkingEffort ? adaptiveThinkingDefaultEffort : "none"}
 							description={
 								showAdaptiveThinkingEffort
-									? "Use None to disable adaptive thinking. Higher effort increases response detail and token usage."
-									: "Use None to disable extended thinking. Higher effort improves depth, but uses more tokens."
+									? "Use No Effort to disable adaptive thinking. Higher effort increases response detail and token usage."
+									: "Use No Effort to disable extended thinking. Higher effort improves depth, but uses more tokens."
 							}
 							label={showAdaptiveThinkingEffort ? "Adaptive Thinking" : undefined}
 							onEffortChange={handleReasoningEffortChange}

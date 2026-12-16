@@ -55,8 +55,10 @@ export interface SdkFollowupCoordinatorOptions {
 	loadInitialMessages: (sessionHost: SdkSessionHost, taskId: string) => Promise<unknown[] | undefined>
 	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	resolveContextMentions: (text: string) => Promise<string>
-	isClineManagedProviderActive: () => boolean
-	emitClineAuthError: () => void
+	/** Cline Cubed: whether the named chat runs on a provider that uses Cline account sign-in. */
+	isClineManagedProviderForChat: (sessionId?: string) => boolean
+	/** Cline Cubed: writes the "Sign in to Cline" rows, and the error phase, into the named chat. */
+	emitClineAuthError: (sessionId?: string) => void
 	/** Cline Cubed: `sessionId` resets that session's own translator; omitted = the focused one. */
 	resetMessageTranslator: (sessionId?: string) => void
 	/** Cline Cubed: `sessionId` scopes the post to that chat; omitted = the focused one. */
@@ -245,14 +247,16 @@ export class SdkFollowupCoordinator {
 			Logger.error("[SdkController] Failed to resume session from task:", error)
 
 			const errorMsg = error instanceof Error ? error.message : String(error)
+			const failedChatId = targetSessionId ?? task.taskId
 			const isClineAuth =
-				this.options.isClineManagedProviderActive() &&
+				this.options.isClineManagedProviderForChat(failedChatId) &&
 				(errorMsg.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
 					errorMsg.toLowerCase().includes("missing api key") ||
 					errorMsg.toLowerCase().includes("unauthorized"))
 
 			if (isClineAuth) {
-				this.options.emitClineAuthError()
+				// Sets the chat's error phase itself, tied to its failed row.
+				this.options.emitClineAuthError(failedChatId)
 			} else {
 				this.options.messages.emitSessionEvents(
 					[
@@ -266,9 +270,9 @@ export class SdkFollowupCoordinator {
 					],
 					{ type: "status", payload: { sessionId: task.taskId, status: "error" } },
 				)
+				this.options.onResumeFailed(failedChatId)
 			}
-			this.options.onResumeFailed(targetSessionId ?? task.taskId)
-			await this.options.postStateToWebview(targetSessionId ?? task.taskId)
+			await this.options.postStateToWebview(failedChatId)
 		}
 	}
 

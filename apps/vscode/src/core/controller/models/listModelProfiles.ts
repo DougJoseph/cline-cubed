@@ -1,5 +1,9 @@
 import type { ModelProfilesRequest, ModelProfilesResponse } from "@/shared/proto/cline/models"
-import { listModelProfiles as list, type ModelProfilesController, parseProfileMode } from "../../profiles/modelProfiles"
+import {
+	listModelProfilesForChat as listForChat,
+	type ModelProfilesController,
+	parseProfileMode,
+} from "../../profiles/modelProfiles"
 import { profileAction, toModelProfilesResponse } from "./modelProfilesShared"
 
 export async function listModelProfiles(
@@ -7,6 +11,8 @@ export async function listModelProfiles(
 	request: ModelProfilesRequest,
 ): Promise<ModelProfilesResponse> {
 	return profileAction("list the profiles", async () =>
-		toModelProfilesResponse(list(controller, parseProfileMode(request.mode))),
+		toModelProfilesResponse(
+			await listForChat(controller, parseProfileMode(request.mode), request.sessionId?.trim() || undefined),
+		),
 	)
 }

@@ -246,6 +246,10 @@ message ClineMessage {
   // Cline Cubed: the paired device a Remote Control message was sent from, by the name it gave
   // when it paired; empty for a message typed in VS Code.
   string sent_from = 27;
+
+  // Cline Cubed: the model's plain-language line for a tool call, shown in place of the row's
+  // fixed header; empty when the model gave none.
+  string tool_summary = 28;
 }
 
 message ShowWebviewEvent {

@@ -18,6 +18,9 @@ vi.mock("@cline/core", () => ({
 		store.enabled = value
 	},
 	readRelaySettingsGlobally: () => ({ ...relay }),
+	// No key pair is ever kept here, so these tests push no notice to a phone.
+	readRelayPushKeysGlobally: () => undefined,
+	setRelayPushKeysGlobally: () => {},
 	readRemoteSharedChatsGlobally: () => [...store.shared],
 	setRemoteChatSharedGlobally: (chatId: string, shared: boolean) => {
 		store.shared = store.shared.filter((id) => id !== chatId)
@@ -75,6 +78,27 @@ describe("RemoteControlManager", () => {
 		assert.equal(status.relayState, "")
 		assert.equal(hub.starts, 0)
 		await manager.dispose()
+	})
+
+	it("adds a chat's notice to the relay's list only for a chat this window holds, with its name and event", async () => {
+		const manager = freshManager()
+		const added: string[][] = []
+		const access = manager as unknown as { relay?: unknown }
+		access.relay = {
+			holds: (chatId: string) => chatId === "chat-held",
+			postNotice: async (chatId: string, name: string, event: string) => {
+				added.push([chatId, name, event])
+				return true
+			},
+		}
+		try {
+			await manager.postNotice("chat-held", "finished", "Fix the relay retry")
+			await manager.postNotice("chat-elsewhere", "finished", "Another window's chat")
+			assert.deepEqual(added, [["chat-held", "Fix the relay retry", "finished"]])
+		} finally {
+			access.relay = undefined
+			await manager.dispose()
+		}
 	})
 
 	it("opens the relay link when the stored choice was left on, and starts no hub", async () => {
@@ -219,7 +243,9 @@ describe("RemoteControlManager following the computer's stored choice and relay 
 	}
 
 	it("stops its link when another window turns Remote Control off, and starts it when one turns it on", async () => {
-		const stub = await startRelayStub()
+		// The relay answers its status route slowly, so the link reports connected well before the start
+		// finishes; the state shown must say connected from that moment, not only once the start is done.
+		const stub = await startRelayStub({ statusDelayMs: 300 })
 		const manager = followingManager()
 		relay.url = stub.url
 		relay.key = "test-key"
@@ -279,9 +305,74 @@ describe("RemoteControlManager following the computer's stored choice and relay 
 	})
 })
 
+describe("RemoteControlManager stopped while it is still turning on", () => {
+	const until = async (check: () => boolean, ms = 2_000) => {
+		const deadline = Date.now() + ms
+		while (Date.now() < deadline && !check()) {
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		return check()
+	}
+
+	it("sends nothing to the panel after it is disposed, though the relay answers afterward", async () => {
+		const stub = await startRelayStub({ statusDelayMs: 300 })
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		let disposed = false
+		let sentAfterDispose = 0
+		manager.setStatusListener(() => {
+			if (disposed) {
+				sentAfterDispose++
+			}
+		})
+
+		try {
+			const turningOn = manager.toggle()
+			assert.ok(await until(() => manager.status().relayState === "connected"), "the link never connected")
+			await manager.dispose()
+			disposed = true
+			await turningOn
+			await new Promise((resolve) => setTimeout(resolve, 400)) // past the relay's held answer
+
+			assert.equal(sentAfterDispose, 0, "the panel was sent an update after Remote Control was disposed")
+		} finally {
+			await stub.close()
+		}
+	})
+
+	it("shows the new relay's data folder when the relay settings change while it is turning on", async () => {
+		const first = await startRelayStub({ statusDelayMs: 600, dataDir: "/home/relay/first" })
+		const second = await startRelayStub({ dataDir: "/home/relay/second" })
+		const manager = freshManager()
+		relay.url = first.url
+		relay.key = "test-key"
+
+		try {
+			const turningOn = manager.toggle()
+			assert.ok(await until(() => manager.status().relayHost === first.host), "the first link never started")
+			relay.url = second.url // new relay settings saved while the first start is still waiting
+			await manager.applyRelaySettings()
+			await turningOn
+			await new Promise((resolve) => setTimeout(resolve, 700)) // past the first relay's held answer
+			// The second link may still be finishing its start on a slow run: wait for it, not a fixed time.
+			await until(() => manager.status().relayState === "connected" && manager.status().relayDataDir !== "")
+
+			const status = manager.status()
+			assert.equal(status.relayHost, second.host)
+			assert.equal(status.relayState, "connected")
+			assert.equal(status.relayDataDir, "/home/relay/second", "the panel shows the old relay's data folder")
+		} finally {
+			await manager.dispose()
+			await first.close()
+			await second.close()
+		}
+	})
+})
+
 /** A relay that answers the handshake and registers a session, so the manager's link can be proven. */
 function startRelayStub(
-	options: { healthDelayMs?: number } = {},
+	options: { healthDelayMs?: number; statusDelayMs?: number; dataDir?: string } = {},
 ): Promise<{ url: string; host: string; close: () => Promise<void> }> {
 	const server = createServer(async (request, response) => {
 		// Routes arrive as index.php?route=…, as the real relay receives them.
@@ -312,7 +403,15 @@ function startRelayStub(
 			return
 		}
 		if (route === "status") {
-			json(200, { version: ExtensionRegistryInfo.version, sessions: [], dataDir: "/home/relay/.cline-cubed-relay/abc" })
+			// A relay slow to answer its status route, which the link asks after it has connected.
+			if (options.statusDelayMs) {
+				await new Promise((resolve) => setTimeout(resolve, options.statusDelayMs))
+			}
+			json(200, {
+				version: ExtensionRegistryInfo.version,
+				sessions: [],
+				dataDir: options.dataDir ?? "/home/relay/.cline-cubed-relay/abc",
+			})
 			return
 		}
 		json(404, { error: "unknown_route" })
@@ -323,7 +422,12 @@ function startRelayStub(
 			resolve({
 				url: `http://127.0.0.1:${port}/relay`,
 				host: `127.0.0.1:${port}`,
-				close: () => new Promise<void>((done) => server.close(() => done())),
+				// A request still being answered would otherwise hold the close for the client's keep-alive time.
+				close: () =>
+					new Promise<void>((done) => {
+						server.closeAllConnections()
+						server.close(() => done())
+					}),
 			})
 		})
 	})
@@ -408,7 +512,9 @@ describe("RemoteControlManager relay link", () => {
 			relay.url = unreachable.url
 			await manager.applyRelaySettings()
 			await turningOn
-			await new Promise((resolve) => setTimeout(resolve, 600))
+			await new Promise((resolve) => setTimeout(resolve, 600)) // past the slow relay's held answer
+			// The new link may still be starting on a slow run: wait for it to report the new relay.
+			await waitUntil(() => manager.status().relayHost === unreachable.host)
 			const status = manager.status()
 			assert.equal(status.relayHost, unreachable.host, JSON.stringify(status))
 			assert.notEqual(status.relayState, "connected", JSON.stringify(status))
@@ -1060,6 +1166,59 @@ describe("RemoteControlManager shared chats", () => {
 		}
 	})
 
+	it("sends a chat on its own profile that profile's context window and image limits, and others the shared ones", async () => {
+		const stub = await startChatRelayStub()
+		const manager = freshManager()
+		relay.url = stub.url
+		relay.key = "test-key"
+		relay.pollIntervalMs = 40
+		store.shared = ["chat-own", "chat-default"]
+		const { access } = fakeChat([{ ts: 1, type: "say", say: "text", text: "ready" }])
+		const asked: Array<[string, string]> = []
+		manager.setChatAccess({
+			...access,
+			chatMode: async () => ({ preset: "manual", mode: "act", actions: {}, presets: [], modes: [] }) as never,
+			chatProfileFigures: async (chatId: string, mode: "plan" | "act") => {
+				asked.push([chatId, mode])
+				return chatId === "chat-own"
+					? {
+							limits: { window: 64_000, compactAt: 52_000 },
+							images: {
+								maxTotalBytes: 10_000_000,
+								maxImageEncodedBytes: 4_000_000,
+								maxImageDecodedBytes: 20_000_000,
+							},
+						}
+					: undefined
+			},
+		})
+		try {
+			await manager.toggle()
+			stub.deviceSends("chat-own", "sync", {})
+			stub.deviceSends("chat-default", "sync", {})
+			const snapshotOf = (chatId: string) =>
+				stub.outbound.find((event) => event.chatId === chatId && event.kind === "snapshot")
+			assert.ok(await waitUntil(() => !!snapshotOf("chat-own") && !!snapshotOf("chat-default")), "no snapshots were posted")
+			const own = snapshotOf("chat-own")?.payload.meta
+			const shared = snapshotOf("chat-default")?.payload.meta
+			assert.deepEqual(
+				{ window: own?.context.window, compactAt: own?.context.compactAt, total: own?.images.maxTotalBytes },
+				{ window: 64_000, compactAt: 52_000, total: 10_000_000 },
+			)
+			assert.deepEqual(
+				{ window: shared?.context.window, compactAt: shared?.context.compactAt, total: shared?.images.maxTotalBytes },
+				{ window: 1000, compactAt: 810, total: 8_000_000 },
+			)
+			assert.ok(
+				asked.some(([chatId, mode]) => chatId === "chat-own" && mode === "act"),
+				"the chat's own figures were not asked for",
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
 	it("changes the shared chat's own mode and effort from the page, and shows the page that chat's mode", async () => {
 		const stub = await startChatRelayStub()
 		const manager = freshManager()
@@ -1583,7 +1742,16 @@ describe("RemoteControlManager images from the page", () => {
 	})
 })
 
-type SentMessage = { ts: number; type: string; ask?: string; say?: string; text?: string; append?: string; from?: number }
+type SentMessage = {
+	ts: number
+	type: string
+	ask?: string
+	say?: string
+	text?: string
+	append?: string
+	from?: number
+	toolSummary?: string
+}
 
 describe("RemoteControlManager what a shared chat sends the relay", () => {
 	const open = async (
@@ -1731,6 +1899,31 @@ describe("RemoteControlManager what a shared chat sends the relay", () => {
 			await stub.close()
 		}
 	})
+	it("sends a command's line to the page, also when the line arrives after the command", async () => {
+		const messages: Array<{ ts: number; type: string; say?: string; text: string; partial?: boolean; toolSummary?: string }> =
+			[{ ts: 1, type: "say", say: "command", text: "ls -la", partial: true }]
+		const { stub, manager } = await open(messages, { reportsDisplay: true, syncLabel: (held) => held })
+		try {
+			// Only the line changes: the command text stays the same.
+			messages[0].toolSummary = "List the folder"
+			assert.ok(
+				await waitUntil(() => updates(stub).some((message) => message.toolSummary === "List the folder")),
+				"a line that arrived after the command was not sent to the page",
+			)
+
+			messages.push({ ts: 2, type: "say", say: "command", text: "pwd", toolSummary: "Print the folder's path" })
+			assert.ok(
+				await waitUntil(() =>
+					updates(stub).some((message) => message.ts === 2 && message.toolSummary === "Print the folder's path"),
+				),
+				"a command sent with its line did not carry it",
+			)
+		} finally {
+			await manager.dispose()
+			await stub.close()
+		}
+	})
+
 	it("sends whole messages, not added text, to a page that has not reported the current code label", async () => {
 		for (const syncLabel of [undefined, () => "4.0.0+00000000"]) {
 			const messages: Array<{ ts: number; type: string; say?: string; text: string; partial?: boolean }> = [

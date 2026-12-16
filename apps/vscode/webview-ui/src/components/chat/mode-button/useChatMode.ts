@@ -19,6 +19,9 @@ export interface ChatMode {
 	name: ChatModeName
 	choosePreset: (preset: ChatModePreset) => Promise<void>
 	toggleAction: (action: ModeAction) => Promise<void>
+	/** "Notify me": one setting for every chat, not part of the chat's mode. */
+	notify: boolean
+	toggleNotify: () => Promise<void>
 	/** Shift+Tab: Manual → Accept edits → Plan → Full auto → Manual. */
 	cycle: () => Promise<void>
 }
@@ -77,6 +80,20 @@ export function useChatMode(setPlanAct: (mode: "plan" | "act") => Promise<void>)
 		[apply, state],
 	)
 	const cycle = useCallback(() => choosePreset(nextChatModePreset(state)), [choosePreset, state])
+	const notify = autoApprovalSettings?.enableNotifications === true
+	const toggleNotify = useCallback(async () => {
+		try {
+			await StateServiceClient.updateAutoApprovalSettings({
+				metadata: {},
+				version: (autoApprovalSettings?.version ?? 1) + 1,
+				enableNotifications: !notify,
+				actions: undefined,
+				taskId: getSurfaceBoundTaskId() ?? undefined,
+			})
+		} catch (error) {
+			console.error("Failed to change Notify me:", error)
+		}
+	}, [autoApprovalSettings, notify, getSurfaceBoundTaskId])
 
-	return { state, name: chatModeName(state), choosePreset, toggleAction, cycle }
+	return { state, name: chatModeName(state), choosePreset, toggleAction, cycle, notify, toggleNotify }
 }

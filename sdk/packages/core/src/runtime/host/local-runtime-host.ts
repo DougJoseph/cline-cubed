@@ -1563,7 +1563,10 @@ export class LocalRuntimeHost implements RuntimeHost {
 	): Promise<LlmsProviders.MessageWithMetadata[]> {
 		const target = sessionId.trim();
 		if (!target) return [];
-		const row = await this.getRow(target);
+		// LOCAL PATCH (2026-12-13): look up only this session's row. `getRow` lists every session,
+		// opening every session's manifest; called for many sessions at once by the history fill-in,
+		// that opened every manifest once per session and ran the process out of open files.
+		const row = await this.invokeOptionalValue<SessionRow>("getSession", target);
 		if (row?.messagesPath) {
 			return readPersistedMessagesFile(row.messagesPath);
 		}

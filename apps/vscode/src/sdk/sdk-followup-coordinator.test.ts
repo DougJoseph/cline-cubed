@@ -274,7 +274,7 @@ describe("SdkFollowupCoordinator", () => {
 
 		await coordinator.askResponse("continue")
 
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act", sessionId: "task-1" })
 		expect(options.createTempSessionHost).toHaveBeenCalledOnce()
 		expect(options.loadInitialMessages).toHaveBeenCalledWith(
 			expect.objectContaining({ readMessages: expect.any(Function) }),
@@ -579,13 +579,41 @@ describe("SdkFollowupCoordinator", () => {
 		const task = makeTask("task-1")
 		const { coordinator, options } = makeCoordinator({ task })
 		options.sessionConfigBuilder.build.mockRejectedValue(new Error("missing api key"))
-		options.isClineManagedProviderActive.mockReturnValue(true)
+		options.isClineManagedProviderForChat.mockReturnValue(true)
 
 		await coordinator.askResponse("continue")
 
 		expect(options.emitClineAuthError).toHaveBeenCalledOnce()
-		expect(options.onResumeFailed).toHaveBeenCalledOnce()
+		// The rows, and the error phase they set tied to their failed row, are the failing chat's.
+		expect(options.emitClineAuthError).toHaveBeenCalledWith("task-1")
+		// The rows set the phase themselves; a second "error" would be announced twice.
+		expect(options.onResumeFailed).not.toHaveBeenCalled()
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		expect(options.postStateToWebview).toHaveBeenCalledWith("task-1")
+	})
+
+	it("asks whether the failing chat, not the chat in front, runs on Cline's provider", async () => {
+		const task = makeTask("task-1")
+		const { coordinator, options } = makeCoordinator({ task })
+		options.sessionConfigBuilder.build.mockRejectedValue(new Error("missing api key"))
+		options.isClineManagedProviderForChat.mockImplementation((sessionId?: string) => sessionId === "task-1")
+
+		await coordinator.askResponse("continue")
+
+		expect(options.isClineManagedProviderForChat).toHaveBeenCalledWith("task-1")
+		expect(options.emitClineAuthError).toHaveBeenCalledWith("task-1")
+	})
+
+	it("treats a failure as an ordinary error when the failing chat is not on Cline's provider", async () => {
+		const task = makeTask("task-1")
+		const { coordinator, options } = makeCoordinator({ task })
+		options.sessionConfigBuilder.build.mockRejectedValue(new Error("unauthorized"))
+		options.isClineManagedProviderForChat.mockImplementation((sessionId?: string) => sessionId !== "task-1")
+
+		await coordinator.askResponse("continue")
+
+		expect(options.emitClineAuthError).not.toHaveBeenCalled()
+		expect(options.onResumeFailed).toHaveBeenCalledWith("task-1")
 	})
 
 	it("reports resume failures so the turn phase does not stay stuck in streaming", async () => {
@@ -744,7 +772,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 		buildStartSessionInput: vi.fn(() => ({ prompt: "start" })),
 		resolveContextMentions: vi.fn(async (text: string) => `resolved: ${text}`),
-		isClineManagedProviderActive: vi.fn(() => false),
+		isClineManagedProviderForChat: vi.fn((_sessionId?: string) => false),
 		emitClineAuthError: vi.fn(),
 		resetMessageTranslator: vi.fn(),
 		postStateToWebview: vi.fn().mockResolvedValue(undefined),
@@ -781,7 +809,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		getWorkspaceRoot: ReturnType<typeof vi.fn>
 		loadInitialMessages: ReturnType<typeof vi.fn>
 		resolveContextMentions: ReturnType<typeof vi.fn>
-		isClineManagedProviderActive: ReturnType<typeof vi.fn>
+		isClineManagedProviderForChat: ReturnType<typeof vi.fn>
 		emitClineAuthError: ReturnType<typeof vi.fn>
 		resetMessageTranslator: ReturnType<typeof vi.fn>
 		postStateToWebview: ReturnType<typeof vi.fn>

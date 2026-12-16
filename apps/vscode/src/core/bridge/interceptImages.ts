@@ -1,8 +1,10 @@
 import { ApiConfiguration } from "@shared/api"
 import { buildImageBridgeBlock } from "@shared/bridge/constants"
+import type { ModelProfile } from "@shared/model-profiles"
 import { resolveActiveModelIdFromApiConfiguration } from "@/core/controller/models/taskApiModel"
-import type { ProviderConfigStore } from "@/sdk/model-catalog/contracts"
+import type { ModelSelectionOverrides, ProviderConfigStore } from "@/sdk/model-catalog/contracts"
 import { parseProviderId } from "@/sdk/model-catalog/provider-id"
+import { resolveRuntimeModelSelection } from "@/sdk/model-catalog/store"
 import { Logger } from "@/shared/services/Logger"
 import { beginBridgeSubmission, recordBridgeDebug } from "./bridgeDebug"
 import { bridgeImage } from "./imageBridge"
@@ -35,6 +37,11 @@ export interface ImageInterceptionInput {
 	 * and the caller names it afterwards.
 	 */
 	sessionId?: string
+	/**
+	 * Cline Cubed: the chat's own profile for its mode, when it has one. The chat's own model then
+	 * decides whether its images are bridged: its Supports Images setting, not the shared setup's.
+	 */
+	profile?: ModelProfile
 }
 
 /** Shown when an image arrives and no model that can see images is set. */
@@ -104,6 +111,26 @@ export function activeModelImageSupport(
 	}
 }
 
+/**
+ * Cline Cubed: whether the model of a chat's own profile can see images: the profile's Supports
+ * Images setting when it has one, else what is known of the model itself.
+ */
+export function profileImageSupport(profile: ModelProfile): "yes" | "no" | "unknown" {
+	try {
+		const selection = resolveRuntimeModelSelection(
+			parseProviderId(profile.providerId),
+			profile.modelId,
+			(profile.overrides ?? {}) as ModelSelectionOverrides,
+		)
+		// Read the same way as the shared setup's model: the model's own info with the profile's settings on it.
+		const supports = selection.modelInfo.supportsImages
+		return supports === true ? "yes" : supports === false ? "no" : "unknown"
+	} catch (error) {
+		Logger.warn("Image capability check for a chat's profile failed:", error)
+		return "unknown"
+	}
+}
+
 export interface ImageInterceptionResult {
 	text: string
 	images: string[]
@@ -123,7 +150,7 @@ export interface ImageInterceptionResult {
  * text-only-reasoner + vision-bridge value proposition).
  */
 export async function interceptImagesForNonVisionModel(input: ImageInterceptionInput): Promise<ImageInterceptionResult> {
-	const { text, images, apiConfiguration, providerConfigStore, mode, debugEnabled, sessionId } = input
+	const { text, images, apiConfiguration, providerConfigStore, mode, debugEnabled, sessionId, profile } = input
 	// Cline Cubed: every line recorded below belongs to THIS run, in THIS chat, so the panel under
 	// the message this submission produces shows its own calls and no one else's.
 	beginBridgeSubmission(sessionId)
@@ -138,7 +165,9 @@ export async function interceptImagesForNonVisionModel(input: ImageInterceptionI
 	}
 
 	const imageMode = resolveImageModeBridge(apiConfiguration, providerConfigStore)
-	const activeSupport = activeModelImageSupport(apiConfiguration, providerConfigStore, mode)
+	const activeSupport = profile
+		? profileImageSupport(profile)
+		: activeModelImageSupport(apiConfiguration, providerConfigStore, mode)
 	if (!imageMode) {
 		// No Image Mode model. A model known not to see images cannot read the image, so it is not
 		// sent, and both the person and the model are told. An unknown capability keeps today's

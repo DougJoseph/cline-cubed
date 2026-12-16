@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { ClineError, ClineErrorType } from "../services/error/ClineError"
 import { reshapeErrorForWebview } from "./message-translator"
 import { describeMissingCredentialError } from "./provider-credential-error"
 
@@ -59,5 +60,25 @@ describe("reshapeErrorForWebview - missing credentials", () => {
 		expect(reshapeErrorForWebview({ message: "Missing Authorization header" })).toBe(
 			"Missing API key for the active provider. Add credentials in Settings, or switch providers.",
 		)
+	})
+})
+
+describe("reshapeErrorForWebview - a sign-in failure on Cline's provider", () => {
+	const signInMessage = "Unauthorized: Please sign in to Cline before trying again."
+
+	it("names Cline's provider, so the row offers Sign in", () => {
+		const shaped = reshapeErrorForWebview({ message: signInMessage }, "cline")
+		const error = ClineError.parse(shaped)
+		expect(error?.providerId).toBe("cline")
+		expect(error?.isErrorType(ClineErrorType.Auth)).toBe(true)
+		expect(error?.message).toBe(signInMessage)
+	})
+
+	it("leaves another provider's 401 unchanged", () => {
+		expect(reshapeErrorForWebview({ message: signInMessage }, "openai")).toBe(signInMessage)
+	})
+
+	it("leaves a plain error on Cline's provider unchanged", () => {
+		expect(reshapeErrorForWebview({ message: "Connection reset" }, "cline")).toBe("Connection reset")
 	})
 })

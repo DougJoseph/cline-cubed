@@ -527,6 +527,8 @@ describe("a paired device's own key", () => {
 		expect(policy).toContain(`script-src ${hash("var a = 1;")} ${hash("var b = 2;")}`)
 		expect(policy).toContain("connect-src 'self'")
 		expect(policy).toContain("img-src 'self' blob: data: https://icons.test")
+		// A service worker from the relay's own address, and from nowhere else.
+		expect(policy.split("; ")).toContain("worker-src 'self'")
 		expect(policy).not.toContain("unsafe-eval")
 		expect(policy.length).toBeLessThan(2000)
 	})

@@ -30,6 +30,7 @@ import type { CoreSessionEvent } from "@cline/core"
 import { PATCH_MARKERS, projectSessionMessagesForDisplay } from "@cline/core"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { type AgentEvent, formatDisplayUserInput } from "@cline/shared"
+import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
 import { COMMAND_OUTPUT_STRING } from "@shared/combineCommandSequences"
 import type {
 	ClineApiReqInfo,
@@ -1192,6 +1193,39 @@ function extractCommandText(input: unknown): string {
 	)
 }
 
+/** Cline Cubed: the message kinds that show a tool call and so carry its `toolSummary`. */
+const TOOL_SUMMARY_KINDS = new Set<string>(["command", "tool", "use_mcp_server", "use_subagents"])
+
+/**
+ * Cline Cubed: the model's plain-language line for a tool call: `call_summary` on an MCP call (the
+ * field the SDK adds to every MCP tool's schema), `description` on every other tool. Undefined when
+ * the model gave none. Never made up from the call's other inputs.
+ */
+export function callSummaryOf(toolName: string, input: unknown): string | undefined {
+	const parsed = parseToolInput(input)
+	const field = parseMcpToolName(toolName) ? "call_summary" : "description"
+	const value = parsed?.[field]
+	if (typeof value !== "string") {
+		return undefined
+	}
+	const line = value.replace(/\s+/g, " ").trim()
+	return line || undefined
+}
+
+/** Cline Cubed: sets a call's line on each message that shows the call. */
+function withToolSummary(messages: ClineMessage[], toolSummary: string | undefined): ClineMessage[] {
+	if (!toolSummary) {
+		return messages
+	}
+	for (const message of messages) {
+		const kind = message.type === "ask" ? message.ask : message.say
+		if (kind && TOOL_SUMMARY_KINDS.has(kind)) {
+			message.toolSummary = toolSummary
+		}
+	}
+	return messages
+}
+
 /**
  * Build the Cline approval ask message for an SDK tool approval request.
  * Keeps approval prompts aligned with the SDK event translator so the webview
@@ -1199,6 +1233,11 @@ function extractCommandText(input: unknown): string {
  * tool approval with missing context.
  */
 export function buildToolApprovalAskMessage(toolName: string, input: unknown, ts: number, cwd?: string): ClineMessage {
+	const [message] = withToolSummary([buildToolApprovalAsk(toolName, input, ts, cwd)], callSummaryOf(toolName, input))
+	return message
+}
+
+function buildToolApprovalAsk(toolName: string, input: unknown, ts: number, cwd?: string): ClineMessage {
 	const mcpInfo = parseMcpToolName(toolName)
 	if (mcpInfo) {
 		return {
@@ -1329,6 +1368,8 @@ function finalizeDanglingCompaction(
 
 function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): ClineMessage[] {
 	const messages: ClineMessage[] = []
+	// Cline Cubed: the model's line for the tool call this event is about, set on every row it makes.
+	let toolSummary: string | undefined
 
 	switch (event.type) {
 		case "content_start": {
@@ -1375,6 +1416,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 				case "tool": {
 					const toolName = event.toolName ?? "unknown"
 					const input = event.input
+					toolSummary = callSummaryOf(toolName, input)
 
 					// Tool activity after a text block means that text wasn't the
 					// turn-final response — drop the retag candidate.
@@ -1598,6 +1640,8 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 				}
 				case "tool": {
 					const toolName = event.toolName ?? "unknown"
+					// content_end carries no input; the call's input was stored at content_start.
+					toolSummary = callSummaryOf(toolName, state.getStreamingToolInput())
 
 					// A completed tool call after a text block means that text wasn't the
 					// turn-final response — drop the retag candidate.
@@ -2044,7 +2088,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 		}
 	}
 
-	return messages
+	return withToolSummary(messages, toolSummary)
 }
 
 // ---------------------------------------------------------------------------
@@ -2851,6 +2895,19 @@ function describeVertexGlobalRegionError(rawMessage: string, providerId?: string
  * ErrorRow expects (`code`, `providerId`, `details`), extracting structured
  * info from the error message when present and falling back to raw text.
  */
+/**
+ * Cline Cubed: whether a plain-text error is a sign-in failure, by the patterns `ClineError` itself
+ * classifies as an Auth error.
+ */
+function isClineSignInFailureMessage(message: string): boolean {
+	return (
+		message.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
+		[/(?:in)?valid[-_ ]?(?:api )?(?:token|key)/i, /authentication[-_ ]?failed/i, /unauthorized/i].some((pattern) =>
+			pattern.test(message),
+		)
+	)
+}
+
 export function reshapeErrorForWebview(
 	error: { message?: string; status?: number; code?: string },
 	providerId?: string,
@@ -2941,6 +2998,19 @@ export function reshapeErrorForWebview(
 				providerId: clineErrorProviderId,
 				details: {
 					code: "SPEND_LIMIT_EXCEEDED",
+					message: rawMessage,
+				},
+			})
+		}
+		// Cline Cubed: a sign-in failure on Cline's provider ("Unauthorized: Please sign in to Cline
+		// before trying again.") arrives as plain text. ErrorRow offers its Sign in button only for an
+		// error that names Cline's provider, so tag it as the credits branch above does. Another
+		// provider's 401 is left as it is.
+		if (providerId === "cline" && isClineSignInFailureMessage(rawMessage)) {
+			return JSON.stringify({
+				message: rawMessage,
+				providerId,
+				details: {
 					message: rawMessage,
 				},
 			})

@@ -17,9 +17,14 @@
  *   STUB_ASK      an `ask_question` tool call — parks the chat on a question until answered
  *   STUB_SLOW     a request accepted and held, with no content, until `POST /control/release`
  *   STUB_ERROR    HTTP 500 with a provider-shaped error body
+ *   STUB_SIGNIN   HTTP 401 with Cline's own "please sign in" message, as Cline's service answers a
+ *                 request with no valid sign-in
+ *   STUB_CREDITS  HTTP 402 with Cline's "not enough credits" error
  *   STUB_BADTOOL  a tool call naming a tool that does not exist, to drive the mistake limit
  *   STUB_TOOL     a `run_commands` tool call, to reach the approval path; once the command's
  *                 result comes back, a plain "Stub reply."
+ *   STUB_LINED    the same `run_commands` call as STUB_TOOL, with a `description` line for the person
+ *                 watching (STUB_LINE_TEXT); once the command's result comes back, "Stub reply."
  *   STUB_STREAM   a reply streamed in 40 pieces, 100 ms apart, as a real model streams one
  *   STUB_SEARCH   a `search_codebase` tool call with three patterns; once its result comes back,
  *                 a plain "Stub reply."
@@ -64,13 +69,24 @@ export const MARKERS = {
 	ask: "STUB_ASK",
 	slow: "STUB_SLOW",
 	error: "STUB_ERROR",
+	signIn: "STUB_SIGNIN",
+	credits: "STUB_CREDITS",
 	badTool: "STUB_BADTOOL",
 	tool: "STUB_TOOL",
+	lined: "STUB_LINED",
 	consent: "STUB_CONSENT",
 	stream: "STUB_STREAM",
 	search: "STUB_SEARCH",
 	edit: "STUB_EDIT",
 } as const
+
+/** The line a `STUB_LINED` command call carries in its `description`. */
+export const STUB_LINE_TEXT = "Print a test word to the terminal"
+
+/** What a `STUB_SIGNIN` reply says: Cline's own sign-in message, word for word. */
+export const STUB_SIGN_IN_MESSAGE = "Unauthorized: Please sign in to Cline before trying again."
+/** What a `STUB_CREDITS` reply says. */
+export const STUB_CREDITS_MESSAGE = "Not enough credits available"
 
 /** The start of the name of the file a `STUB_EDIT` reply creates, relative to the workspace. */
 export const STUB_EDIT_FILE_PREFIX = "stub-edit-"
@@ -239,6 +255,19 @@ export class StubProvider {
 			})
 		}
 
+		if (marker === MARKERS.signIn) {
+			// The text Cline's service sends; the extension recognizes it as a sign-in failure.
+			return this.json(res, 401, {
+				error: { message: STUB_SIGN_IN_MESSAGE, type: "authentication_error", code: "unauthorized" },
+			})
+		}
+
+		if (marker === MARKERS.credits) {
+			return this.json(res, 402, {
+				error: { message: STUB_CREDITS_MESSAGE, type: "insufficient_credits", code: "insufficient_credits" },
+			})
+		}
+
 		if (marker === MARKERS.ask) {
 			return this.respondToolCall(res, stream, "ask_question", { question: STUB_QUESTION, options: STUB_OPTIONS })
 		}
@@ -250,6 +279,16 @@ export class StubProvider {
 				return this.respondText(res, stream, "Stub reply.")
 			}
 			return this.respondToolCall(res, stream, "run_commands", { commands: ["echo cline-cubed-stub"] })
+		}
+
+		if (marker === MARKERS.lined) {
+			if (messages[messages.length - 1]?.role === "tool") {
+				return this.respondText(res, stream, "Stub reply.")
+			}
+			return this.respondToolCall(res, stream, "run_commands", {
+				commands: ["echo cline-cubed-stub-lined"],
+				description: STUB_LINE_TEXT,
+			})
 		}
 
 		if (marker === MARKERS.search) {
@@ -510,7 +549,10 @@ export class StubProvider {
 	private markerIn(text: string): string | null {
 		for (const marker of [
 			MARKERS.error,
+			MARKERS.signIn,
+			MARKERS.credits,
 			MARKERS.ask,
+			MARKERS.lined,
 			MARKERS.tool,
 			MARKERS.search,
 			MARKERS.edit,

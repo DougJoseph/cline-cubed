@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ExtensionState } from "@/shared/ExtensionMessage"
 import type { Controller } from ".."
-import { __resetChatSurfacesForTest, bindChatSurfaceToSession, registerChatSurface, tagStreamWithSurface } from "../chat-surfaces"
+import {
+	__resetChatSurfacesForTest,
+	bindChatSurfaceToSession,
+	registerChatSurface,
+	tagStreamWithSurface,
+	unregisterChatSurface,
+} from "../chat-surfaces"
+import { getRequestRegistry } from "../grpc-handler"
 import { sendStateUpdate, subscribeToState } from "./subscribeToState"
 
 vi.mock("@/services/telemetry", () => ({ telemetryService: { captureGrpcResponseSize: vi.fn() } }))
@@ -73,5 +80,46 @@ describe("sendStateUpdate: a push naming one chat", () => {
 		expect(showingB).toHaveBeenCalledTimes(1)
 		expect((showingB.mock.calls[0] as any)[0].stateJson).toContain("built-chat-b")
 		expect(buildForSession).toHaveBeenCalledTimes(2)
+	})
+})
+
+describe("sendStateUpdate: a closed chat tab", () => {
+	beforeEach(() => {
+		__resetChatSurfacesForTest()
+	})
+
+	// A chat tab's state subscription, registered with the request registry under its request id,
+	// as the gRPC layer registers it.
+	async function subscribeTab(surfaceId: string, session: string, requestId: string) {
+		const stream = vi.fn(async () => undefined)
+		registerChatSurface(surfaceId, null)
+		bindChatSurfaceToSession(surfaceId, session)
+		tagStreamWithSurface(stream, surfaceId)
+		const controller = { getStateToPostToWebview: vi.fn(async () => state("initial")) } as unknown as Controller
+		await subscribeToState(controller, {} as never, stream as never, requestId)
+		stream.mockClear()
+		return stream
+	}
+
+	it("sends nothing to a tab once it is closed, and ends its subscription", async () => {
+		const closedRequest = `closed-${Math.random()}`
+		const openRequest = `open-${Math.random()}`
+		const closed = await subscribeTab("editor-panel-closed", "chat-closed", closedRequest)
+		const open = await subscribeTab("editor-panel-open", "chat-open", openRequest)
+		const buildForSession = vi.fn(async (id: string) => state(`built-${id}`))
+
+		// The tab's dispose handler forgets the surface, as closing the tab does.
+		unregisterChatSurface("editor-panel-closed")
+		await sendStateUpdate(state("general"), undefined, buildForSession)
+
+		try {
+			expect(closed).not.toHaveBeenCalled()
+			expect(getRequestRegistry().hasRequest(closedRequest)).toBe(false)
+			expect(open).toHaveBeenCalledTimes(1)
+			expect(getRequestRegistry().hasRequest(openRequest)).toBe(true)
+		} finally {
+			getRequestRegistry().cancelRequest(closedRequest)
+			getRequestRegistry().cancelRequest(openRequest)
+		}
 	})
 })

@@ -31,6 +31,7 @@ import { ClineClient } from "@shared/cline"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { DEFAULT_LANGUAGE_SETTINGS, getLanguageKey, type LanguageDisplay } from "@shared/Languages"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
+import type { ModelProfile } from "@shared/model-profiles"
 import { Logger } from "@shared/services/Logger"
 import type { Settings } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
@@ -43,7 +44,7 @@ import { fetch } from "@/shared/net"
 import { type BedrockProviderConfig, buildBedrockProviderConfig } from "./bedrock-config"
 import { buildAgentHooks } from "./hooks-adapter"
 import { readTaskHistory, resolveDataDir } from "./legacy-state-reader"
-import type { ResolvedModelSelection } from "./model-catalog/contracts"
+import type { ModelSelectionOverrides, ResolvedModelSelection } from "./model-catalog/contracts"
 import { nonNegativeFiniteNumber, positiveFiniteNumber, toSdkApiFormat } from "./model-catalog/model-values"
 import { parseProviderId } from "./model-catalog/provider-id"
 import { toSdkProviderId } from "./model-catalog/sdk-provider-id"
@@ -79,6 +80,13 @@ export interface SessionConfigInput {
 	workspaceRoot?: string
 	/** Current mode (act/plan) */
 	mode?: Mode
+	/**
+	 * Cline Cubed: the chat's own profile for its mode. With one, the provider, base URL, model, the
+	 * model's settings and the reasoning come from the profile, in place of the shared settings.
+	 */
+	profile?: ModelProfile
+	/** Cline Cubed: the chat the setup is for, by which the builder finds the chat's own profile. */
+	sessionId?: string
 }
 
 /** Active session state tracked by the factory */
@@ -378,6 +386,43 @@ export function resolveActiveEndpointLimits(): {
 		contextWindow: positiveFiniteNumber(modelInfo?.contextWindow),
 		maxInputTokens: positiveFiniteNumber(modelInfo?.maxInputTokens),
 	}
+}
+
+/** Cline Cubed: the model's settings as a chat's own profile holds them. */
+function resolveProfileRuntimeModel(
+	providerId: string,
+	modelId: string | undefined,
+	profile: ModelProfile,
+): ResolvedModelSelection | undefined {
+	if (!modelId) {
+		return undefined
+	}
+	try {
+		// The profile's settings replace what is stored for the model; a profile with none has none.
+		return resolveRuntimeModelSelection(
+			parseProviderId(providerId),
+			modelId,
+			(profile.overrides ?? {}) as ModelSelectionOverrides,
+		)
+	} catch (error) {
+		Logger.warn(`[SessionFactory] Failed to resolve a profile's model settings for provider=${providerId}:`, error)
+		return undefined
+	}
+}
+
+/** Cline Cubed: the configuration with the mode's reasoning effort and thinking budget taken from a profile. */
+function withProfileReasoning(apiConfig: ApiConfiguration, mode: Mode, profile: ModelProfile): ApiConfiguration {
+	return mode === "plan"
+		? {
+				...apiConfig,
+				planModeReasoningEffort: profile.reasoningEffort,
+				planModeThinkingBudgetTokens: profile.thinkingBudgetTokens,
+			}
+		: {
+				...apiConfig,
+				actModeReasoningEffort: profile.reasoningEffort,
+				actModeThinkingBudgetTokens: profile.thinkingBudgetTokens,
+			}
 }
 
 function resolveCommittedRuntimeModel(
@@ -784,17 +829,22 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 		// `openai-compatible`); fold them back to the legacy spelling the
 		// provider-keyed maps below are keyed by.
 		const modeProvider = mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
-		providerId = modeProvider ? toLegacyApiProvider(modeProvider) : modeProvider
+		// Cline Cubed: a chat on its own profile uses the profile's provider, model and base URL.
+		providerId = input.profile
+			? toLegacyApiProvider(input.profile.providerId)
+			: modeProvider
+				? toLegacyApiProvider(modeProvider)
+				: modeProvider
 
 		if (providerId) {
-			// Resolve API key
+			// Resolve API key. A profile holds none: it uses the key saved for its provider.
 			apiKey = resolveApiKey(providerId, apiConfig)
 
 			// Resolve model ID
-			modelId = resolveModelId(providerId, mode, apiConfig)
+			modelId = input.profile ? input.profile.modelId : resolveModelId(providerId, mode, apiConfig)
 
 			// Resolve base URL
-			baseUrl = resolveBaseUrl(providerId, apiConfig)
+			baseUrl = input.profile ? input.profile.baseUrl : resolveBaseUrl(providerId, apiConfig)
 
 			// Resolve the regional API line (Qwen/Moonshot/Z AI/MiniMax). The
 			// SDK gateway routes to the line's regional endpoint when no
@@ -881,16 +931,22 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 		apiKey = resolveApiKey(providerId, apiConfig)
 	}
 	apiKey = apiKey ?? ""
-	const committedRuntimeModel = resolveCommittedRuntimeModel(providerId, mode, modelId)
+	// Cline Cubed: a chat on its own profile takes the model's settings (max output, context window,
+	// temperature, Supports Images and the rest) from the profile, not from what is stored for the model.
+	const committedRuntimeModel = input.profile
+		? resolveProfileRuntimeModel(providerId, modelId, input.profile)
+		: resolveCommittedRuntimeModel(providerId, mode, modelId)
 	const overriddenMaxTokens = committedRuntimeModel?.overrides?.maxTokens
 	const maxTokensPerTurn =
 		positiveFiniteNumber(overriddenMaxTokens) ??
-		(providerId === "openai" ? resolveOpenAiCompatibleMaxTokens(apiConfig, mode) : undefined)
+		(!input.profile && providerId === "openai" ? resolveOpenAiCompatibleMaxTokens(apiConfig, mode) : undefined)
 	const temperature = nonNegativeFiniteNumber(committedRuntimeModel?.overrides?.temperature)
+	// The mode's reasoning effort and thinking budget are the profile's own.
+	const reasoningApiConfig = input.profile && apiConfig ? withProfileReasoning(apiConfig, mode, input.profile) : apiConfig
 	const reasoningConfig =
 		providerId === "oca"
 			? (resolveOcaReasoningConfig(mode, apiConfig) ?? resolveProviderReasoningConfig(providerId))
-			: resolveModeReasoningConfig(providerId, mode, apiConfig, modelId, committedRuntimeModel)
+			: resolveModeReasoningConfig(providerId, mode, reasoningApiConfig, modelId, committedRuntimeModel)
 
 	// Build the system prompt using the shared prompt builder. Core still
 	// expects callers to provide a concrete systemPrompt, but the prompt builder
@@ -956,7 +1012,9 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 		// (catalog/state base or user overrides). Pure fallback fabrications
 		// must not reach the runtime; the SDK's own resolution handles those.
 		const isPureFallbackModel = committedRuntimeModel?.modelInfoSource === "fallback" && !committedRuntimeModel.overrides
-		if (committedRuntimeModel && !isPureFallbackModel && !knownModels?.[modelId]) {
+		// For a chat on its own profile the entry is always the profile's: what is registered for the
+		// model carries the shared setup's settings.
+		if (committedRuntimeModel && !isPureFallbackModel && (input.profile || !knownModels?.[modelId])) {
 			knownModels = {
 				...(knownModels ?? {}),
 				[modelId]: toSdkModelInfo(committedRuntimeModel),
@@ -986,6 +1044,9 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 		// straight from providerConfig — notably the compaction summarizer, which
 		// otherwise falls back to a small default output cap (CLINE-2911).
 		...(maxTokensPerTurn !== undefined ? { maxOutputTokens: maxTokensPerTurn } : {}),
+		// Cline Cubed: for a chat on its own profile the base URL and the provider's context window are
+		// stated even when the profile has none, so the shared provider entry's values are not filled in.
+		...(input.profile ? { baseUrl: input.profile.baseUrl, maxInputTokens: input.profile.providerContextWindow } : {}),
 		// Stated explicitly, even when empty: the SDK otherwise fills these from the
 		// provider-wide value in providers.json, which no Settings tab displays.
 		thinking: reasoningConfig.thinking,

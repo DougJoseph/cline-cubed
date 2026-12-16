@@ -536,15 +536,39 @@ describe("SdkTaskHistory", () => {
 		expect(deleteLegacyTask).not.toHaveBeenCalled()
 	})
 
+	// A full history read fills in every chat, and each fill-in looked up its chat by listing every
+	// chat: with hundreds of chats, one delete opened every chat's file once per chat and ran the
+	// extension out of open files. Nothing used the list a delete returned.
+	it("deletes a chat without reading the whole history", async () => {
+		const { history, deleteSession, listHistory } = makeHistory([makeSessionRecord("task-1"), makeSessionRecord("task-2")])
+
+		const result = await history.deleteTaskFromState("task-1")
+
+		expect(deleteSession).toHaveBeenCalledWith("task-1")
+		expect(listHistory).not.toHaveBeenCalled()
+		expect(result).toBeUndefined()
+	})
+
+	it("marks a chat a favorite without reading the whole history", async () => {
+		const { history, listHistory, updateSession } = makeHistory([makeSessionRecord("task-1")])
+
+		const result = await history.updateTaskHistory(makeHistoryItem("task-1", { isFavorited: true }), true)
+
+		expect(updateSession).toHaveBeenCalledWith("task-1", expect.anything())
+		expect(listHistory).not.toHaveBeenCalled()
+		expect(result).toBeUndefined()
+	})
+
 	it("deletes legacy task records when deleting history", async () => {
 		legacyStateReaderMock.taskHistory = [makeHistoryItem("legacy-task", { task: "legacy prompt" })]
 		const { history, deleteSession } = makeHistory([])
 
-		const result = await history.deleteTaskFromState("legacy-task")
+		await history.deleteTaskFromState("legacy-task")
 
 		expect(deleteSession).toHaveBeenCalledWith("legacy-task")
 		expect(deleteLegacyTask).toHaveBeenCalledWith("legacy-task", undefined)
-		expect(result.some((item) => item.id === "legacy-task")).toBe(false)
+		const remaining = await history.listHistory({ hydrate: false })
+		expect(remaining.some((record) => record.sessionId === "legacy-task")).toBe(false)
 	})
 
 	it("deletes legacy task records when deleting all history", async () => {

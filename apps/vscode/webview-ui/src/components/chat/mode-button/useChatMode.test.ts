@@ -51,6 +51,18 @@ describe("useChatMode", () => {
 		expect(setPlanAct).toHaveBeenCalledWith("act")
 	})
 
+	it("Notify me writes only the notification setting, leaving the chat's options and mode alone", async () => {
+		const setPlanAct = vi.fn(async () => {})
+		const { result } = renderHook(() => useChatMode(setPlanAct))
+		expect(result.current.notify).toBe(false)
+		await act(() => result.current.toggleNotify())
+		expect(updateAutoApprovalSettings).toHaveBeenCalledTimes(1)
+		const request = (updateAutoApprovalSettings.mock.calls[0] as unknown[])[0] as Record<string, unknown>
+		expect(request).toMatchObject({ enableNotifications: true, version: 4 })
+		expect(request.actions).toBeUndefined()
+		expect(setPlanAct).not.toHaveBeenCalled()
+	})
+
 	it("choosing Plan switches to Plan and keeps the options", async () => {
 		const setPlanAct = vi.fn(async () => {})
 		const { result } = renderHook(() => useChatMode(setPlanAct))

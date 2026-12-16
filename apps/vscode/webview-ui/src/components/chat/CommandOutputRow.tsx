@@ -1,7 +1,7 @@
 import { COMMAND_OUTPUT_STRING, COMMAND_REQ_APP_STRING } from "@shared/combineCommandSequences"
 import { ClineMessage } from "@shared/ExtensionMessage"
 import { StringRequest } from "@shared/proto/cline/common"
-import { memo, useEffect, useRef } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { FileServiceClient } from "@/services/grpc-client"
@@ -127,8 +127,14 @@ export const CommandOutputRow = memo(
 		isOutputFullyExpanded,
 		setIsOutputFullyExpanded,
 		onOutputChange,
+		commandRows = "folded",
+		isAwaitingApproval = false,
 	}: {
 		message: ClineMessage
+		/** Cline Cubed: how the row shows, from Settings: Folded (the default), Preview or Full. */
+		commandRows?: "folded" | "preview" | "full"
+		/** Cline Cubed: the command is waiting for approval now; such a row always shows the command. */
+		isAwaitingApproval?: boolean
 		isCommandExecuting?: boolean
 		isCommandPending?: boolean
 		isCommandCompleted?: boolean
@@ -176,12 +182,39 @@ export const CommandOutputRow = memo(
 		const showCancelButton =
 			(isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function" && isBackgroundExec
 
+		// Cline Cubed: Folded and Preview apply only to a row the model gave a line for, and never to
+		// a command waiting for approval: a row with no line, or a command waiting for approval, always
+		// shows the command. An approval already answered folds like any other row.
+		const [opened, setOpened] = useState(false)
+		const hasLine = Boolean(message.toolSummary?.trim())
+		const display = !hasLine || isAwaitingApproval || opened ? "full" : commandRows
+		const firstOutputLine = output.split("\n").find((line) => line.trim() !== "") ?? ""
+
 		const commandHeader = (
 			<div className="flex items-center gap-2.5 mb-3">
 				{icon}
 				{title}
 			</div>
 		)
+
+		if (display === "folded") {
+			return (
+				<>
+					{commandHeader}
+					<button
+						className="flex items-center gap-1.5 text-description text-sm bg-transparent border-0 p-0 cursor-pointer hover:text-foreground"
+						data-testid="command-row-unfold"
+						onClick={() => setOpened(true)}
+						type="button">
+						<span className="codicon codicon-chevron-right" />
+						<span>
+							{getCommandStatusText(isCommandExecuting, isCommandPending, isCommandCompleted)}: show the command and
+							its output
+						</span>
+					</button>
+				</>
+			)
+		}
 
 		return (
 			<>
@@ -231,16 +264,27 @@ export const CommandOutputRow = memo(
 						</div>
 					)}
 
-					<div className="bg-code opacity-60 text-sm">
+					<div className="bg-code opacity-60 text-sm" data-testid="command-row-command">
 						<CodeBlock forceWrap={true} source={`${"```"}shell\n${command}\n${"```"}`} />
 					</div>
 
-					{output.length > 0 && (
+					{output.length > 0 && display === "preview" && (
+						<button
+							className="w-full text-left border-0 border-t border-editor-group-border bg-code p-0 cursor-pointer"
+							data-testid="command-row-preview"
+							onClick={() => setOpened(true)}
+							title="Show all the output"
+							type="button">
+							<CodeBlock forceWrap={true} source={`${"```"}shell\n${firstOutputLine}\n${"```"}`} />
+						</button>
+					)}
+
+					{output.length > 0 && display === "full" && (
 						<CommandOutputContent
 							isContainerExpanded={true}
 							isOutputFullyExpanded={isOutputFullyExpanded}
-							onToggle={() => setIsOutputFullyExpanded(!isOutputFullyExpanded)}
 							onOutputChange={onOutputChange}
+							onToggle={() => setIsOutputFullyExpanded(!isOutputFullyExpanded)}
 							output={output}
 						/>
 					)}

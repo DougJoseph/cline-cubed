@@ -173,12 +173,14 @@ describe("relay chat page — a hidden tab, and a reply that grows", () => {
 		expect(syncs()).toEqual([])
 	})
 
-	it("a hidden tab polls nothing and beats nothing", async () => {
+	it("a hidden tab reads only the notices list: no chat polls and no presence beats", async () => {
 		setVisibility("hidden")
 		await settle()
 		requests.length = 0
 		await vi.advanceTimersByTimeAsync(130_000)
-		expect(requests).toEqual([])
+		// The notices list is read while hidden, so a notice can still raise an alert.
+		expect(requests.filter((request) => request.route === "store/notices/all").length).toBeGreaterThan(0)
+		expect(requests.filter((request) => request.route !== "store/notices/all")).toEqual([])
 	})
 
 	it("showing the tab polls at once, sends the chat-whole request once, and beats again", async () => {

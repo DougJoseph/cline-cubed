@@ -2,7 +2,7 @@ import { shouldFillConsentSuggestion } from "@shared/consentSuggestion"
 import { mentionRegex, mentionRegexGlobal } from "@shared/context-mentions"
 import { hasImageExtension } from "@shared/image-format"
 import { StringRequest } from "@shared/proto/cline/common"
-import { FileSearchRequest, FileSearchType, RelativePathsRequest } from "@shared/proto/cline/file"
+import { FileSearchRequest, FileSearchType, RelativePathsRequest, SaveDroppedFileRequest } from "@shared/proto/cline/file"
 import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state"
 import { type SlashCommand } from "@shared/slashCommands"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
@@ -45,7 +45,9 @@ import {
 	validateSlashCommand,
 } from "@/utils/slash-commands"
 import ClineRulesToggleModal from "../cline-rules/ClineRulesToggleModal"
+import { attachDroppedFiles, pickOtherFiles, UNSUPPORTED_DROP_TEXT } from "./attachDroppedFiles"
 import { getModeToggleDraftAction } from "./chat-textarea-mode-toggle"
+import { describeDrop } from "./describeDrop"
 import { ExtensionNotAnsweringNotice } from "./ExtensionNotAnsweringNotice"
 import { ImageIntakeNotices } from "./ImageIntakeNotices"
 import ModelProfileSwitcher from "./ModelProfileSwitcher"
@@ -1280,24 +1282,13 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 
 		const handleDragEnter = (e: React.DragEvent) => {
 			e.preventDefault()
+			// Cline Cubed: what a drag carries as it reaches the box, for the debug log.
+			UiServiceClient.logPanelDebug({ value: `Drag enter ${describeDrop({ types: e.dataTransfer.types })}` }).catch(
+				() => {},
+			)
 			setIsDraggingOver(true)
-
-			// Check if files are being dragged
-			if (e.dataTransfer.types.includes("Files")) {
-				// Check if any of the files are not images
-				const items = Array.from(e.dataTransfer.items)
-				const hasNonImageFile = items.some((item) => {
-					if (item.kind === "file") {
-						// Finder leaves the type empty for formats the browser does not know.
-						return item.type !== "" && !item.type.startsWith("image/")
-					}
-					return false
-				})
-
-				if (hasNonImageFile) {
-					showUnsupportedFileErrorMessage()
-				}
-			}
+			// A file of a kind that cannot be attached is reported when it is dropped, by name: while
+			// dragging, the box knows only each file's type.
 		}
 		/**
 		 * Handles the drag over event to allow dropping.
@@ -1346,6 +1337,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		 */
 		const onDrop = async (e: React.DragEvent) => {
 			e.preventDefault()
+			// Cline Cubed: what the drop carries, for the debug log. Never a file's contents.
+			UiServiceClient.logPanelDebug({ value: `Drop ${describeDrop(e.dataTransfer)}` }).catch(() => {})
 			setIsDraggingOver(false) // Reset state on drop
 
 			// Clear any error message when something is actually dropped
@@ -1401,10 +1394,34 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				return
 			}
 
-			// A file dragged from Finder can also carry its path as text, so images go first.
-			const droppedImages = pickImageFiles(Array.from(e.dataTransfer.files))
-			if (droppedImages.length > 0) {
-				await attachImageFiles(droppedImages)
+			// A file dragged from Finder can also carry its path as text, so files go first.
+			const droppedFiles = Array.from(e.dataTransfer.files)
+			const droppedImages = pickImageFiles(droppedFiles)
+			// Cline Cubed: other files attach as the attach button attaches them. The drop carries no
+			// path, so the extension saves each one and returns the path to attach.
+			const otherFiles = pickOtherFiles(droppedFiles)
+			if (droppedImages.length > 0 || otherFiles.length > 0) {
+				const room = MAX_IMAGES_AND_FILES_PER_MESSAGE - selectedImages.length - selectedFiles.length
+				if (droppedImages.length > 0) {
+					await attachImageFiles(droppedImages)
+				}
+				if (otherFiles.length > 0) {
+					const { paths, notices, unsupported } = await attachDroppedFiles(
+						otherFiles,
+						Math.max(room - droppedImages.length, 0),
+						async (name, base64) => {
+							const saved = await FileServiceClient.saveDroppedFile(SaveDroppedFileRequest.create({ name, base64 }))
+							return { path: saved.path, error: saved.error }
+						},
+					)
+					if (paths.length > 0) {
+						setSelectedFiles((previous) => [...previous, ...paths])
+					}
+					reportImageIntakeNotices(notices)
+					if (unsupported > 0) {
+						showUnsupportedFileErrorMessage()
+					}
+				}
 				return
 			}
 
@@ -1446,7 +1463,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 					onDrop={onDrop}>
 					{showUnsupportedFileError && (
 						<div className="absolute inset-2.5 bg-[rgba(var(--vscode-errorForeground-rgb),0.1)] border-2 border-error rounded-xs flex items-center justify-center z-10 pointer-events-none">
-							<span className="text-error font-bold text-xs">Files other than images are currently disabled</span>
+							<span className="text-error font-bold text-xs px-2 text-center">{UNSUPPORTED_DROP_TEXT}</span>
 						</div>
 					)}
 					{showSlashCommandsMenu && (
@@ -1596,7 +1613,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						</button>
 					)}
 					{!inputValue && selectedImages.length === 0 && selectedFiles.length === 0 && (
-						<div className="text-xs absolute bottom-5 left-6.5 right-16 text-(--vscode-input-placeholderForeground)/50 whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none z-1">
+						<div className="text-xs absolute bottom-5 left-6.5 right-16 text-(--vscode-input-placeholderForeground)/50 pointer-events-none z-1">
 							Type @ for context, / for slash commands & workflows, hold shift to drag in files/images
 						</div>
 					)}

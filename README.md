@@ -64,11 +64,19 @@ receives raw image bytes.
   and in every copy-and-paste.
 - **Prompt history in the chat box** — `↑` and `↓` walk back through what you typed,
   per chat.
+- **Slash commands, listed** — `/new` starts a new chat, `/delete` deletes the one you are in, and
+  every command is listed under [Slash commands](#slash-commands).
 - **A suggested reply when the agent asks for your go** — the empty box offers a one-line "yes, …"
   reply; Tab puts it in the box, and nothing is sent on its own.
 - **A mode for each chat** — a button beside Send names the chat's mode (Manual, Accept edits,
   Plan, Full auto) and holds its Auto-approve options and reasoning effort. Each chat keeps its own
   mode, and Shift+Tab steps through them.
+- **Notify me** — a notification when a chat needs you or has finished while you cannot see it.
+  Turn it on with the bell in the mode button, in Settings → General, or with `/notify`.
+- **A plain-language summary on every tool row** — each command, edit, read, search and tool call
+  is headed by a short summary the model writes saying what it does, with the exact command or file
+  under it. Command rows fold to that summary by default; Settings → General → **Command rows**
+  offers Folded, Preview or Full.
 - **Remote control from your phone** — share a chat, pair a phone or another browser with a QR
   code, and read along, send messages and images, answer the model's questions with a tap, approve or deny commands, and change a chat's mode
   from anywhere, through a relay you host yourself. The chat keeps running on your machine. Your
@@ -84,13 +92,11 @@ receives raw image bytes.
   show them.
 - **Three model channels — Plan, Act, and Image Mode.** Each tab in API Configuration
   keeps its own provider, model, API key, and reasoning effort.
-- **New feature: My Profiles.** Name and save a complete model setup (provider, base URL, model,
-  context window, max output, temperature, reasoning and image settings) and switch to it in one step,
-  from the top of the API Configuration settings or from the composer, by clicking the profile name
-  under the message box. Before
-  this new feature, two models served from the same provider would overwrite each other's settings.
-  Even an already-opened chat can be switched to a whole new setup before its next message. A pencil
-  renames a profile and an × deletes it.
+- **My Profiles, one for each chat.** Name and save a complete model setup (provider, base URL, model,
+  context window, max output, temperature, reasoning and image settings) as a profile. Each chat runs
+  on its own: click the profile name under the message box to switch the chat you are in, and choose
+  the profile new chats start on in the My Profiles box at the top of the API Configuration settings. Two models served from the
+  same provider no longer overwrite each other's settings. A pencil renames a profile and an × deletes it.
 - **Capability-aware image bridge** — it runs only when the active Plan/Act model is
   non-vision (or unknown); vision-capable models receive the raw image as usual.
 - **One master debug-logging switch** — Settings → General → **Debug logging**, off by
@@ -193,6 +199,38 @@ so both behave identically.
 When a chat does open a brand-new editor column, the column widths are evened, so it never arrives
 as a sliver beside a wide one.
 
+## Slash commands
+
+Type `/` at the start of the message box to see every command with its description. The built-in
+commands:
+
+| Command | What it does | Where |
+|---|---|---|
+| `/newtask` | Another name for `/compact`: condenses this chat and continues in it | VS Code and CLI |
+| `/deep-planning` | Investigates the codebase and writes a full implementation plan before coding | VS Code and CLI |
+| `/compact` | Condenses the chat's context window and continues in the same chat | VS Code and CLI |
+| `/smol` | Another name for `/compact` | VS Code and CLI |
+| `/new` | Starts a new chat; text after it becomes the new chat's first message | VS Code |
+| `/delete` | Deletes this chat, after asking, and starts a new one | VS Code |
+| `/remote-control` | Shares this chat with your paired devices, or stops sharing it | VS Code |
+| `/notify` | Turns Notify me on or off for every chat | VS Code |
+| `/notifications` | Another name for `/notify` | VS Code |
+
+Your own workflows appear in the same menu by their file name, and prompts from connected MCP servers
+appear as `/mcp:<server>:<prompt>`. Stock Cline's `/newrule` and `/reportbug` are not offered yet.
+
+Type **`/new`** to start a new chat in the same panel, as the New Chat button does. Anything typed
+after it, as in `/new fix the login page`, is sent as the new chat's first message.
+
+Type **`/delete`** to delete the chat you are in and start a new one. It asks first, in the same
+dialog as the delete button, naming the chat; a deletion cannot be undone. A chat that is running,
+or shared with your devices, is not deleted: a line in the chat says which, and what to do first.
+`/delete` with anything typed after it deletes nothing and keeps your text in the box.
+
+`/newtask` is not a new chat: it is another name for `/compact`, which condenses the chat and
+continues in it. Type `/remote-control` to share the chat you are in; see
+[Remote control from your phone](#remote-control-from-your-phone).
+
 ## Name your chats
 
 **On its first message, a new chat names itself.** It asks your own provider — the model you
@@ -289,8 +327,87 @@ the name alone. Rest the pointer on it to see the model's name; click it to swit
 **Send** is the square button at the right end of the row.
 
 **On your phone**, a round button beside Send, inside the message box on the Remote Control page,
-shows the chat's mode icon. Tap it for the same modes, the five Auto-approve switches, and the effort levels when the chat's model
+shows the chat's mode icon. Tap it for the same modes, the five Auto-approve options as a row of icons, and the effort levels when the chat's model
 takes one. A change on the phone shows in VS Code at once, and a change in VS Code shows on the phone.
+
+## Notify me
+
+Turn on **Notify me** and Cline Cubed tells you when a chat needs you or has finished while you
+cannot see it: VS Code is not the app in front, or the chat is not on screen. You get a notification
+when a chat:
+
+- waits for your approval or an answer,
+- finishes,
+- stops on an error,
+- has had an auto-approved command running for 30 seconds.
+
+It names the chat, never what is in it, so nothing from your work shows on a locked screen. Each VS
+Code window notifies only for its own chats.
+
+Turn it on or off with the bell in the mode button's popup, in Settings → General, or by typing
+`/notify` (or `/notifications`) in a chat. It applies to every chat, and is off until you turn it on.
+
+Click a notification and VS Code comes to the front. The first time, VS Code asks "Allow 'Cline
+Cubed' extension to open this URI?": tick **Do not ask me again for this extension** and click
+**Open**, and it does not ask again.
+
+- **macOS:** a notification from "Cline Cubed", with its icon. The first time, macOS shows a box
+  "'Cline Cubed' Notifications": move the pointer onto it, click **Options**, then **Allow**
+  (clicking the box itself opens System Settings). A notification that has left the screen is still
+  in Notification Center, and clicking it there works too.
+- **Linux:** a notification from Cline Cubed through `notify-send`, with its icon. On GNOME a click
+  brings up GNOME's own "Visual Studio Code is ready" notice; click that too, since GNOME does not let
+  an app come forward on its own. Where `notify-send` is not installed, VS Code's own notification.
+- **Windows:** a Windows notification, headed "Windows PowerShell", with Cline Cubed's icon. It stays
+  until you click it, its **Open VS Code** button, or **Dismiss**.
+
+**On your phone.** Chats shared with your devices also alert the Remote Control page while it is
+open, whether it shows the chat list or another chat. Where your browser allows notifications you
+get one from the browser; otherwise a banner across the top of the page, with a vibration where the
+phone has one. It names the chat and what happened, never what is in it. Tap it to open that chat in
+the same tab. The chat you have on screen alerts only while the page is in the background, since you
+can already see it otherwise. The first time the page opens it asks, "Allow notifications, so you're
+told when a chat needs you?"; choose **Allow** or **Not now**. You can ask again any time with **Turn
+on notifications** in a chat's ⋯ menu. If you block them, the page says where in your browser's
+settings to allow them again, and keeps showing the banner. A browser that pauses a page in the
+background sends nothing until you return to it.
+
+**With the page closed.** Once you allow notifications, your phone is told even while the Remote
+Control page is closed or in the background: a notification such as "Approval needed: Fix the relay
+retry", naming the chat and never what is in it. Tap it to open that chat. On an iPhone or iPad this
+works only for the page added to your Home Screen: tap Share, then Add to Home Screen, and open it
+from there. The page says so the first time it opens in Safari.
+
+Notify me works in VS Code, and on the Remote Control page while it is open, with the relay you
+already have (its `index.php` from 4.1.33 or later). Notices on your phone while its Remote Control
+page is closed need a newly generated relay file: export `index.php` again from **Get installer** and
+upload it once in place of the old one. Nothing else needs it.
+
+## Drag and drop into the chat
+
+You can add a file or a picture to your message by dragging it onto the chat box, as long as you
+hold Shift.
+
+1. Start dragging a file, from Finder or from VS Code's Explorer.
+2. Hold Shift.
+3. Drop it on the chat box.
+
+What it becomes:
+- An image attaches as a picture.
+- An xml, json, txt, log, md, docx, ipynb, pdf, xlsx or csv file attaches as a file.
+- A file from VS Code's Explorer goes in as an `@` reference.
+
+Other kinds of file can't be attached, and the chat box says so.
+
+**Without Shift,** VS Code takes the drop and opens the file in a separate editor panel instead.
+While you drag, VS Code gives a clue by saying "Hold ⇧ to drop into editor": that's the moment to
+hold Shift.
+
+**Watch out with folders.** Dropping a folder onto VS Code without Shift closes the current window,
+with its open chats, and opens a new window for that folder, as if you were starting a new project.
+Dropped with Shift, a folder does nothing.
+
+The + button beside the chat box attaches files and pictures too.
 
 ## Remote control from your phone
 
@@ -496,13 +613,28 @@ a value you type is stored and sent.
 
 ## My Profiles
 
-**New feature: My Profiles.** Name and save a complete model setup (provider, base URL, model,
-context window, max output, temperature, reasoning and image settings) and switch to it in one step,
-from the top of the API Configuration settings or from the composer, by clicking the profile name
-under the message box. Before
-this new feature, two models served from the same provider would overwrite each other's settings.
-Even an already-opened chat can be switched to a whole new setup before its next message. A pencil
-renames a profile and an × deletes it.
+Name and save a complete model setup (provider, base URL, model, context window, max output,
+temperature, reasoning and image settings) as a profile, and switch to it in one step. Two models
+served from the same provider no longer overwrite each other's settings. Profiles are saved at the
+top of Settings → API Configuration, where a pencil renames one and an × deletes it.
+
+**Each chat has its own profile.** Click the profile name under the message box to switch the chat
+you are in; your other chats keep theirs. With Plan and Act set to separate models, a chat has a Plan
+profile and an Act profile. New chats start on the profile chosen in the My Profiles box at the top
+of Settings → API Configuration (on the Plan Mode or Act Mode tab, when Plan and Act use different
+models), marked ✓ in its list; the profile name's tooltip names it. In a new chat tab you can pick a profile before sending the first message, and the chat starts on it. A chat
+keeps its profile through a window reload and when you reopen it from history.
+
+Everything in the profile applies to that chat: its model, context window, whether it supports
+images, and its "Images sent to the model" settings. The effort in the chat's mode popup sets that
+chat's effort only. The Remote Control page shows each chat's profile.
+
+Saving a profile again updates every chat on it, from its next message. Renaming a profile keeps its
+chats on it. Deleting a profile puts its chats back on the profile new chats start on, with a note in
+each chat.
+
+A chat started while your settings match no saved profile follows the settings in API Configuration,
+as before.
 
 ## It knows what it is
 

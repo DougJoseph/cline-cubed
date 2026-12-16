@@ -35,6 +35,8 @@ import {
 	isPendingResponseUnconfirmed,
 	withPendingUserMessage,
 } from "./chat-view/utils/pendingResponse"
+import { chatModelFigures } from "./chatModelFigures"
+import { useHeldChatProfile } from "./heldChatProfile"
 
 interface ChatViewProps {
 	isHidden: boolean
@@ -61,6 +63,8 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 		conversationLoading,
 		currentTaskItem,
 		activeTaskTitle,
+		chatProfile,
+		surfaceBoundTaskId,
 	} = useExtensionState()
 	const isProdHostedApp = userInfo?.apiBaseUrl === "https://app.cline.bot"
 	const shouldShowQuickWins = isProdHostedApp && (!taskHistory || taskHistory.length < QUICK_WINS_HISTORY_THRESHOLD)
@@ -245,7 +249,12 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 	// model — the bridge describes images for a text-only Plan/Act model — OR
 	// when the active Plan/Act model itself supports images.
 	const imagesAllowedByImageMode = Boolean(apiConfiguration?.imageModeApiModelId)
-	const imagesAllowed = imagesAllowedByImageMode || selectedModelInfo.supportsImages
+	// A chat on its own profile takes pictures when its profile's model does; so does a tab with no chat
+	// yet, for the profile chosen on its button.
+	const figures = chatModelFigures(chatProfile, { modelInfo: selectedModelInfo })
+	const heldProfile = useHeldChatProfile()
+	const imagesAllowed =
+		imagesAllowedByImageMode || (!surfaceBoundTaskId && heldProfile ? heldProfile.supportsImages : figures.supportsImages)
 
 	const selectFilesAndImages = useCallback(async () => {
 		try {
@@ -415,8 +424,8 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 						lastApiReqTotalTokens={lastApiReqTotalTokens}
 						messageHandlers={messageHandlers}
 						selectedModelInfo={{
-							supportsPromptCache: selectedModelInfo.supportsPromptCache,
-							supportsImages: selectedModelInfo.supportsImages || false,
+							supportsPromptCache: figures.supportsPromptCache,
+							supportsImages: figures.supportsImages,
 						}}
 						task={task}
 					/>

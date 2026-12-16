@@ -242,6 +242,13 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 				Logger.warn(`updateSettings: ignoring invalid earlierImages: ${request.earlierImages}`)
 			}
 		}
+		if (request.commandRows !== undefined) {
+			if (request.commandRows === "folded" || request.commandRows === "preview" || request.commandRows === "full") {
+				controller.stateManager.setGlobalState("commandRows", request.commandRows)
+			} else {
+				Logger.warn(`updateSettings: ignoring invalid commandRows: ${request.commandRows}`)
+			}
+		}
 
 		if (request.compactionStrategy !== undefined) {
 			const strategy = request.compactionStrategy

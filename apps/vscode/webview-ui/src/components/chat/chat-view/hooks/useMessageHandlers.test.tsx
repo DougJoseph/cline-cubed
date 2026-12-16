@@ -12,12 +12,18 @@ const trackIntent = vi.fn().mockResolvedValue(undefined)
 const logPanelDebug = vi.fn().mockResolvedValue(undefined)
 const toggleRemoteControl = vi.fn().mockResolvedValue(undefined)
 const toggleChatSharing = vi.fn().mockResolvedValue({ shared: true, needsSetup: false, error: "" })
+const closeTaskSession = vi.fn().mockResolvedValue(undefined)
+const deleteChatFromCommand = vi.fn().mockResolvedValue(undefined)
+const toggleNotifyFromCommand = vi.fn().mockResolvedValue(undefined)
 
 vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: {
 		newTask: (req: unknown) => newTask(req),
 		askResponse: (req: unknown) => askResponse(req),
 		clearTask: (req: unknown) => clearTask(req),
+		closeTaskSession: (req: unknown) => closeTaskSession(req),
+		deleteChatFromCommand: (req: unknown) => deleteChatFromCommand(req),
+		toggleNotifyFromCommand: (req: unknown) => toggleNotifyFromCommand(req),
 	},
 	SlashServiceClient: {
 		condense: (req: unknown) => condense(req),
@@ -43,6 +49,7 @@ vi.mock("@shared/proto/cline/ui", () => ({
 }))
 vi.mock("@shared/proto/cline/common", () => ({
 	EmptyRequest: { create: (x: unknown) => x },
+	KeyValuePair: { create: (x: unknown) => x },
 	StringRequest: { create: (x: unknown) => x },
 }))
 
@@ -135,8 +142,184 @@ describe("useMessageHandlers — send routing", () => {
 		toggleRemoteControl.mockResolvedValue(undefined)
 		toggleChatSharing.mockReset()
 		toggleChatSharing.mockResolvedValue({ shared: true, needsSetup: false, error: "" })
+		closeTaskSession.mockReset()
+		closeTaskSession.mockResolvedValue(undefined)
+		deleteChatFromCommand.mockReset()
+		deleteChatFromCommand.mockResolvedValue(undefined)
+		toggleNotifyFromCommand.mockReset()
+		toggleNotifyFromCommand.mockResolvedValue(undefined)
+		showNewChatHomeLocally.mockReset()
 		mockTurnState = undefined
 		mockSurfaceBoundTaskId = undefined
+	})
+
+	it("/new closes this chat as + does and leaves an empty new chat, sending nothing to the model", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/new", [], [])
+		})
+
+		expect(showNewChatHomeLocally).toHaveBeenCalledTimes(1)
+		expect(closeTaskSession).toHaveBeenCalledWith({ value: "chat-42" })
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).not.toHaveBeenCalled()
+		expect(condense).not.toHaveBeenCalled()
+	})
+
+	it("/new with text closes this chat and starts a new one with that text as its first message", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const setPendingResponse = vi.fn()
+		const { result } = renderHook(() =>
+			useMessageHandlers(completedConversation, makeChatState(completedConversation, { setPendingResponse })),
+		)
+
+		await act(async () => {
+			await result.current.handleSendMessage("/new fix the relay retry", [], [])
+		})
+
+		expect(closeTaskSession).toHaveBeenCalledWith({ value: "chat-42" })
+		expect(newTask).toHaveBeenCalledTimes(1)
+		expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ text: "fix the relay retry" }))
+		expect(askResponse).not.toHaveBeenCalled()
+		// The pending reply belongs to the new, empty chat, not to the closed one's messages.
+		expect(setPendingResponse).toHaveBeenCalledWith(expect.objectContaining({ messageCount: 0 }))
+		expect(closeTaskSession.mock.invocationCallOrder[0]).toBeLessThan(newTask.mock.invocationCallOrder[0])
+	})
+
+	it("/delete asks the extension to delete this chat, and sends nothing to the model", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/delete", [], [])
+		})
+
+		expect(deleteChatFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "" })
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).not.toHaveBeenCalled()
+	})
+
+	it("/delete with text after it goes to the extension with that text, leaves the box as typed, and sends nothing to the model", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const chatState = makeChatState(completedConversation)
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, chatState))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/delete old one", [], [])
+		})
+
+		expect(deleteChatFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "old one" })
+		expect(chatState.setInputValue).not.toHaveBeenCalled()
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).not.toHaveBeenCalled()
+	})
+
+	it("/delete with no chat in this panel still goes to the extension, with no id, so it can say so", async () => {
+		mockTurnState = undefined
+		mockSurfaceBoundTaskId = null
+		const { result } = renderHook(() => useMessageHandlers([], makeChatState([])))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/delete", [], [])
+		})
+
+		expect(deleteChatFromCommand).toHaveBeenCalledWith({ key: "", value: "" })
+		expect(newTask).not.toHaveBeenCalled()
+	})
+
+	it("/delete is caught even with a quote attached", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const { result } = renderHook(() =>
+			useMessageHandlers(completedConversation, makeChatState(completedConversation, { activeQuote: "some quoted text" })),
+		)
+
+		await act(async () => {
+			await result.current.handleSendMessage("/delete", [], [])
+		})
+
+		expect(deleteChatFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "" })
+		expect(askResponse).not.toHaveBeenCalled()
+	})
+
+	for (const command of ["/notify", "/notifications"]) {
+		it(`${command} asks the extension to switch Notify me, clears the box, and sends nothing to the model`, async () => {
+			mockTurnState = { phase: "completed", seq: 7 }
+			mockSurfaceBoundTaskId = "chat-42"
+			const chatState = makeChatState(completedConversation)
+			const { result } = renderHook(() => useMessageHandlers(completedConversation, chatState))
+
+			await act(async () => {
+				await result.current.handleSendMessage(command, [], [])
+			})
+
+			expect(toggleNotifyFromCommand).toHaveBeenCalledTimes(1)
+			expect(toggleNotifyFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "" })
+			expect(chatState.setInputValue).toHaveBeenCalledWith("")
+			expect(newTask).not.toHaveBeenCalled()
+			expect(askResponse).not.toHaveBeenCalled()
+		})
+	}
+
+	it("/notify from the slash menu keeps a message typed alongside it", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const chatState = makeChatState(completedConversation)
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, chatState))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/notify", [], [], { fromSlashMenu: true })
+		})
+
+		expect(toggleNotifyFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "" })
+		expect(chatState.setInputValue).not.toHaveBeenCalled()
+	})
+
+	it("/notify with text after it goes to the extension with that text, leaves the box as typed, and sends nothing to the model", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const chatState = makeChatState(completedConversation)
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, chatState))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/notify me later", [], [])
+		})
+
+		expect(toggleNotifyFromCommand).toHaveBeenCalledWith({ key: "chat-42", value: "me later" })
+		expect(chatState.setInputValue).not.toHaveBeenCalled()
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).not.toHaveBeenCalled()
+	})
+
+	it("/notify with no chat in this panel still goes to the extension, with no id, so it can say so", async () => {
+		mockTurnState = undefined
+		mockSurfaceBoundTaskId = null
+		const { result } = renderHook(() => useMessageHandlers([], makeChatState([])))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/notify", [], [])
+		})
+
+		expect(toggleNotifyFromCommand).toHaveBeenCalledWith({ key: "", value: "" })
+		expect(newTask).not.toHaveBeenCalled()
+	})
+
+	it("/notifyx is not the command and goes to the model as text", async () => {
+		mockTurnState = { phase: "completed", seq: 7 }
+		mockSurfaceBoundTaskId = "chat-42"
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+
+		await act(async () => {
+			await result.current.handleSendMessage("/notifyx", [], [])
+		})
+
+		expect(toggleNotifyFromCommand).not.toHaveBeenCalled()
 	})
 
 	it("routes /compact to the condense RPC instead of sending it as a message", async () => {

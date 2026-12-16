@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto"
 import { RELAY_UNREACHABLE_PREFIX } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
+import { CHAT_NOTICE_LABELS, type ChatNoticeKind } from "../notifications/chatNotifier"
+import { isPushSubscription, sendWebPush, type VapidKeys } from "../notifications/webPush"
 import type { ComputerIdentity } from "./computerIdentity"
 import { chatDisplayCodeFor, chatDisplayDocumentFor, RELAY_PROTOCOL } from "./relayBundle"
 import { DISPLAY_SOURCE_TOKEN, INSTALLED_BASE_TOKEN, PAGE_LABEL_TOKEN, PAGE_SENT_AT_TOKEN } from "./relayChatPage"
 import { DeviceKeyKeeper, type DeviceKeyRelay, pagePolicy, RELAY_KEY_STORES, type StoreRecord } from "./relayDeviceKeys"
+import { assetSha256, pushAssets } from "./relayPushAssets"
 
 export type RelayLinkState = "idle" | "connecting" | "connected" | "failed"
 
@@ -72,7 +75,9 @@ export function selfCheckFinding(check: RelaySelfCheck): string {
 
 /** update-needed: a relay from before automatic updates; behind: older, with automatic updates off;
  *  update-failed: sending it the current chat display code failed; newer-base: a relay whose installed
- *  base lists no abilities (4.1.32), which keeps working while a newer installed base is available. */
+ *  base lists no abilities (4.1.32), or lacks those notices to a phone with its page closed need, which
+ *  keeps working while a newer installed base is available. While it is up, `health` is re-read every few
+ *  seconds, so an upload is taken in at once. */
 export type RelayNoticeKind = "" | "update-needed" | "behind" | "update-failed" | "newer-base" | "newer-display"
 
 /** What `health` says about the relay. A relay from before protocol numbers reports neither display field. */
@@ -102,19 +107,54 @@ export type RelayServerDetails = {
 	serverTime: number
 }
 
+/** An asset's type by the ending of its name, as an installed base with `asset-types-by-name` reads it
+ *  (`ASSET_TYPES_BY_ENDING` in `relayBundle.ts`); undefined for an ending it does not know. */
+const ASSET_TYPES_BY_ENDING: Record<string, string> = {
+	js: "text/javascript",
+	css: "text/css",
+	json: "application/json",
+	webmanifest: "application/manifest+json",
+	png: "image/png",
+	jpg: "image/jpeg",
+	jpeg: "image/jpeg",
+	webp: "image/webp",
+	svg: "image/svg+xml",
+	ico: "image/x-icon",
+	woff2: "font/woff2",
+}
+
+export function assetTypeByName(name: string): string | undefined {
+	const dot = name.lastIndexOf(".")
+	return dot === -1
+		? undefined
+		: Object.hasOwn(ASSET_TYPES_BY_ENDING, name.slice(dot + 1))
+			? ASSET_TYPES_BY_ENDING[name.slice(dot + 1)]
+			: undefined
+}
+
 export const UPLOAD_ONCE =
 	"Use Get installer and upload the new index.php over the old one; your relay key and paired devices stay."
 
 /** The notice for a relay on the 4.1.32 installed base, which lists no abilities. */
 export function newerBaseNotice(version: string | undefined): string {
-	return `Our goal in the last update was a thin-client relay for Remote Control that never needs manual updating. However, we discovered that it should have been made thinner, in a few important ways. Our apologies. This relay's index.php (v${version || "unknown"}) keeps working. A newer one is available that lets Cline Cubed replace the relay key, unpair every device at once, and fit images to what your server accepts. It is meant to be the last index.php you need to manually upload. ${UPLOAD_ONCE}`
+	return `Our goal in the last update was a thin-client relay for Remote Control that never needs manual updating. However, we discovered that it should have been made thinner, in a few important ways. Our apologies. This relay's index.php (v${version || "unknown"}) keeps working. A newer one is available that lets Cline Cubed replace the relay key, unpair every device at once, and fit images to what your server accepts. ${UPLOAD_ONCE}`
 }
+
+/** The abilities notices to a phone with its page closed need from the installed base. */
+const CLOSED_PAGE_ABILITIES = ["asset-types-by-name", "labelled-headers"]
+
+/** The notice for a relay whose installed base lists abilities but not those notices to a closed page need. */
+export const CLOSED_PAGE_BASE_NOTICE =
+	"Notify me works in VS Code, and on the Remote Control page while it is open, with the relay you already have. Notices on your phone while its Remote Control page is closed need a new index.php. Get installer makes it; upload it once over the old one. Your relay key and paired devices stay."
 
 /** What is left to tell about a relay whose chat display code is current: that a newer installed base is available, or nothing. */
 function noticeWhenCurrent(health: RelayHealth): { notice: string; noticeKind: RelayNoticeKind } {
-	return Array.isArray(health.abilities)
+	if (!Array.isArray(health.abilities)) {
+		return { notice: newerBaseNotice(health.version), noticeKind: "newer-base" }
+	}
+	return CLOSED_PAGE_ABILITIES.every((ability) => relayCan(health, ability))
 		? { notice: "", noticeKind: "" }
-		: { notice: newerBaseNotice(health.version), noticeKind: "newer-base" }
+		: { notice: CLOSED_PAGE_BASE_NOTICE, noticeKind: "newer-base" }
 }
 
 /** `from`: on an event a paired device sent, that device's id, set by the relay and never by the device. */
@@ -239,14 +279,37 @@ function relayCan(health: RelayHealth, ability: string): boolean {
  * folder), read by a paired device with the right to read, so the page can offer a new chat in it; a
  * closed or sleeping window's record lapses after three minutes. `requests`: a new chat asked for
  * from the page, naming the window, written by a paired device with the right to send and read by
- * Cline Cubed alone, which removes each one as it takes it.
+ * Cline Cubed alone, which removes each one as it takes it. `notices`: one list for every shared chat
+ * (the stream `NOTICES_STREAM`), each entry a chat's event (an approval waiting, a question, a turn
+ * finished, an error, a command still running) with the chat's id and name and never its content,
+ * written by Cline Cubed and read by a paired device with the right to read, so an open page can alert
+ * for any chat; each entry is kept an hour. `push`: a record each paired device writes for itself, its
+ * browser's push subscription, read by Cline Cubed alone, so a notice can reach that device with its page
+ * closed; kept a year, and written again each time the page opens.
  */
 export const RELAY_STORES = {
 	chats: { shape: "records", read: "right:read", write: "key", seconds: 86400, max: 1000 },
 	presence: { shape: "records", read: "key", write: "owner", seconds: 600, max: 1000 },
 	windows: { shape: "records", read: "right:read", write: "key", seconds: 180, max: 1000 },
 	requests: { shape: "records", read: "key", write: "right:send", seconds: 120, max: 50 },
+	notices: { shape: "stream", read: "right:read", write: "key", seconds: 3600, max: 200 },
+	push: { shape: "records", read: "key", write: "owner", seconds: 31536000, max: 1000 },
 } as const
+
+/**
+ * A device's presence record older than this means its Remote Control page is closed or hidden: the page
+ * writes it every 60 seconds only while it is visible, so two minutes allows one missed beat. It is only the
+ * fallback: the page marks its record hidden the moment it leaves the screen, which counts at once.
+ */
+export const PAGE_CLOSED_AFTER_SECONDS = 120
+
+/** A notice's notification tag: its chat and when it was written, so each notice is its own notification. */
+export function noticeTag(chatId: string, sentAt: number): string {
+	return `${chatId}:${sentAt}`
+}
+
+/** The one stream in the `notices` store: every shared chat's notices, in the order they were written. */
+export const NOTICES_STREAM = "all"
 
 /**
  * The relay's own settings Cline Cubed asks for: how many wrong pair codes are accepted before pairing
@@ -330,6 +393,11 @@ export type RelayLinkOptions = {
 	computer?: ComputerIdentity
 	/** This window's workspace folder, as its record in the `windows` store names it. */
 	folder?: string
+	/**
+	 * The key pair web push notices to paired phones are signed with, made once and kept by the caller. Without
+	 * it, no notice is pushed to a phone and no push asset is kept on the relay.
+	 */
+	pushKeys?: () => VapidKeys | undefined
 	/**
 	 * Whether a paired device may start a new chat in this window; true unless set. With it false the window
 	 * does not list itself in the `windows` store and takes no request naming it.
@@ -515,7 +583,10 @@ export class RelayLink {
 	private ownDisplayLabel?: string
 	/** Cline Cubed: the label of the chat display code the relay is known to hold from this extension, if any. */
 	private heldDisplayLabel?: string
+	/** Whether the relay's chat display code is from a newer build than this one, as `keepDisplayCurrent` last found. */
+	private relayDisplayNewer = false
 	private readonly autoUpdate: boolean
+	private readonly pushKeys?: () => VapidKeys | undefined
 	private readonly pollIntervalMs: number
 	private readonly healthRereadMs: number
 	private readonly backoffCeilingMs: number
@@ -568,6 +639,8 @@ export class RelayLink {
 	private abilities: string[] = []
 	/** The installed base's version when `health` was last read, and when that was. */
 	private healthVersion = ""
+	/** The chat display label `health` reported when last taken in by `applyHealth`. */
+	private healthDisplayVersion = ""
 	private healthReadAt = 0
 	private stopped = false
 
@@ -581,6 +654,7 @@ export class RelayLink {
 		this.extensionVersion = options.extensionVersion
 		this.buildTime = options.buildTime ?? buildTimeOfThisBuild()
 		this.autoUpdate = options.autoUpdate !== false
+		this.pushKeys = options.pushKeys
 		this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS
 		this.healthRereadMs = options.healthRereadMs ?? HEALTH_REREAD_MS
 		this.backoffCeilingMs = options.backoffCeilingMs ?? BACKOFF_CEILING_MS
@@ -737,6 +811,7 @@ export class RelayLink {
 			return
 		}
 		const current = health.displayVersion ?? health.version ?? ""
+		this.relayDisplayNewer = false
 		// A relay that serves what it is sent as the whole page gets the whole page; any other puts its
 		// own shell around the code, so it gets the code alone.
 		const whole = relayCan(health, "page")
@@ -755,6 +830,7 @@ export class RelayLink {
 		// newer computer would replace it again when it next connected.
 		const order = compareDisplayLabels(current, label)
 		if (order !== null && order > 0) {
+			this.relayDisplayNewer = true
 			const theirs = versionOf(current)
 			this.report({
 				notice:
@@ -1256,23 +1332,36 @@ export class RelayLink {
 		}))
 	}
 
-	/** When each device last wrote its presence record, by device id; none on a relay without a table. */
+	/**
+	 * When each device last wrote its presence record, by device id; none on a relay without a table. With
+	 * debug logging on, every read leaves one line in the log, whatever it finds: each device's time with the
+	 * record's writer (`by`), which under the store's `owner` rule is the device itself; or that there are no
+	 * records; or that the relay has no table. A failed read is logged as a warning.
+	 */
 	private async presence(): Promise<Map<string, number>> {
 		const heard = new Map<string, number>()
 		if (!this.can("table")) {
+			Logger.debug(`Relay ${this.status.host}: presence not read, this relay has no table`)
 			return heard
 		}
 		try {
-			const body = await this.request<{ records?: Record<string, { at?: number }> }>(
+			const body = await this.request<{ records?: Record<string, { at?: number; by?: string }> }>(
 				"relay_store_read",
 				this.route("store", "presence"),
 				{ method: "GET", headers: this.headers() },
 			)
+			const found: string[] = []
 			for (const [id, record] of Object.entries(body.records ?? {})) {
 				if (typeof record?.at === "number") {
 					heard.set(id, record.at)
+					found.push(
+						`device ${id} at ${new Date(record.at * 1000).toISOString()}, by ${typeof record.by === "string" && record.by ? record.by : "no writer named"}`,
+					)
 				}
 			}
+			Logger.debug(
+				`Relay ${this.status.host}: presence read, ${found.length > 0 ? found.join("; ") : "no presence records"}`,
+			)
 		} catch (error) {
 			Logger.warn(`Relay could not read which devices are there: ${error instanceof Error ? error.message : String(error)}`)
 		}
@@ -1626,6 +1715,11 @@ export class RelayLink {
 		if (!this.autoUpdate || !this.can("headers")) {
 			return
 		}
+		// The page is a newer build's, and so is the policy that matches it: an older build's policy could
+		// leave out one of that page's scripts, or a source it needs.
+		if (this.relayDisplayNewer) {
+			return
+		}
 		const folder = this.url.pathname.replace(/\/+$/, "").replace(/\/index\.php$/i, "")
 		const response = await fetch(new URL(`${folder}/`, this.url.origin).toString())
 		const served = await response.text()
@@ -1648,7 +1742,10 @@ export class RelayLink {
 		await this.request("relay_headers", this.route("headers"), {
 			method: "POST",
 			headers: this.headers(),
-			body: JSON.stringify({ headers: { ...headers, [PAGE_POLICY_HEADER]: wanted } }),
+			body: JSON.stringify({
+				headers: { ...headers, [PAGE_POLICY_HEADER]: wanted },
+				...this.headersLabel(this.can("labelled-headers")),
+			}),
 		})
 		Logger.record(`Relay ${this.status.host}: the chat page's policy now allows ${scripts(wanted).length} script(s) by hash`)
 	}
@@ -1694,6 +1791,11 @@ export class RelayLink {
 		if (now - this.deviceKeysAt.logs >= PAGE_LOGS_MS) {
 			this.deviceKeysAt.logs = now
 			await this.deviceKeys.pass("readPageLogs")
+			await this.rereadHealth().catch((error) =>
+				Logger.warn(
+					`Relay ${this.status.host}: could not read its health: ${error instanceof Error ? error.message : String(error)}`,
+				),
+			)
 			await this.keepPagePolicy().catch((error) =>
 				Logger.warn(
 					`Relay ${this.status.host}: could not check the chat page's policy: ${error instanceof Error ? error.message : String(error)}`,
@@ -1704,6 +1806,7 @@ export class RelayLink {
 
 	/** A removed device's key and pairing file go with it; "" for every device. */
 	private async forgetDeviceKeys(deviceId: string): Promise<void> {
+		await this.forgetPushSubscriptions(deviceId)
 		if (!this.deviceKeysUsable()) {
 			return
 		}
@@ -1712,6 +1815,170 @@ export class RelayLink {
 		} catch (error) {
 			Logger.error(
 				`Relay ${this.status.host}: could not remove the key and pairing file of a removed device: ${error instanceof Error ? error.message : String(error)}`,
+			)
+		}
+	}
+
+	/** A removed device's push subscription goes with it; "" for every device. A failure is logged. */
+	private async forgetPushSubscriptions(deviceId: string): Promise<void> {
+		if (!this.can("stores")) {
+			return
+		}
+		try {
+			const ids = deviceId
+				? [deviceId]
+				: Object.keys(
+						(
+							await this.request<{ records?: Record<string, unknown> }>(
+								"relay_store_read",
+								this.route("store", "push"),
+								{
+									method: "GET",
+									headers: this.headers(),
+								},
+							)
+						).records ?? {},
+					)
+			for (const id of ids) {
+				await this.request("relay_store_remove", `${this.route("store", "push", id)}&remove=1`, {
+					method: "POST",
+					headers: this.headers(),
+					body: "{}",
+				})
+			}
+		} catch (error) {
+			Logger.error(
+				`Relay ${this.status.host}: could not remove the push subscription of a removed device: ${error instanceof Error ? error.message : String(error)}`,
+			)
+		}
+	}
+
+	/**
+	 * Sends one asset to the relay. A relay that takes the type from the name is not told it, since some
+	 * hosts refuse a request with "javascript" in its URL.
+	 */
+	private async sendAsset(name: string, type: string, body: string): Promise<void> {
+		const byName = this.can("asset-types-by-name") && assetTypeByName(name) === type
+		const response = await fetch(
+			byName ? this.route("asset", name) : `${this.route("asset", name)}&type=${encodeURIComponent(type)}`,
+			{
+				method: "POST",
+				headers: { Authorization: `Bearer ${this.key}`, "Content-Type": type },
+				body,
+			},
+		)
+		if (!response.ok) {
+			throw new Error(`relay_asset_write_${response.status}`)
+		}
+	}
+
+	/**
+	 * Keeps the service worker, the manifest and the public push key on the relay, sending only what differs
+	 * from what it holds: on a relay that takes an asset's type from its name and has stores, with automatic
+	 * updates on, and not while the relay's chat display code is from a newer build, whose assets those are.
+	 */
+	private async keepPushAssets(): Promise<void> {
+		const keys = this.pushKeys?.()
+		if (!keys || !this.autoUpdate || this.relayDisplayNewer || !this.can("asset-types-by-name") || !this.can("stores")) {
+			return
+		}
+		try {
+			const held = new Map(
+				(
+					(
+						await this.request<{ assets?: { name: string; sha256?: string }[] }>(
+							"relay_assets",
+							this.route("assets"),
+							{
+								method: "GET",
+								headers: this.headers(),
+							},
+						)
+					).assets ?? []
+				).map((asset) => [asset.name, asset.sha256 ?? ""]),
+			)
+			for (const asset of pushAssets(keys.publicKey)) {
+				if (held.get(asset.name) !== assetSha256(asset.body)) {
+					await this.sendAsset(asset.name, asset.type, asset.body)
+					Logger.record(`Relay ${this.status.host}: ${asset.name} updated`)
+				}
+			}
+		} catch (error) {
+			Logger.error(
+				`Relay ${this.status.host}: could not keep the notification worker on the relay: ${error instanceof Error ? error.message : String(error)}`,
+			)
+		}
+	}
+
+	/**
+	 * Pushes a chat's notice to each paired device whose page is closed: a device with a push subscription in
+	 * the `push` store and a presence record marked hidden, older than `PAGE_CLOSED_AFTER_SECONDS`, or none. The notice holds
+	 * the event and the chat's name and id, never its content, encrypted for that device and sent from this
+	 * computer straight to its push service. A subscription the push service no longer has (404 or 410) is
+	 * removed. A failure is logged and changes nothing else.
+	 */
+	private async pushToClosedPages(chatId: string, name: string, event: string, sentAt: number): Promise<void> {
+		const keys = this.pushKeys?.()
+		if (!keys || !this.can("stores")) {
+			return
+		}
+		try {
+			const read = async (store: string) =>
+				(
+					await this.request<{ records?: Record<string, { value?: unknown; at?: number }> }>(
+						"relay_store_read",
+						this.route("store", store),
+						{ method: "GET", headers: this.headers() },
+					)
+				).records ?? {}
+			const subscriptions = await read("push")
+			if (Object.keys(subscriptions).length === 0) {
+				return
+			}
+			const presence = await read("presence")
+			const now = Math.floor(Date.now() / 1000)
+			let label = CHAT_NOTICE_LABELS[event as ChatNoticeKind] as string | undefined
+			if (!label) {
+				label = "Unclassified notice"
+				Logger.warn(`Relay ${this.status.host}: a notice of an unclassified kind (${event}) was pushed as "${label}"`)
+			}
+			// One tag per notice, the same the page gives its own notification for it: the two merge into one,
+			// and a later notice for the same chat alerts rather than silently replacing an earlier one.
+			const payload = { body: `${label}: ${name || "Untitled chat"}`, chat: chatId, tag: noticeTag(chatId, sentAt) }
+			for (const [deviceId, record] of Object.entries(subscriptions)) {
+				// Open only while its page is on screen: a record marked hidden, the page's last word as it left the
+				// screen, means closed at once; an old or missing one means closed too.
+				const seen = presence[deviceId]
+				const hidden = (seen?.value as { hidden?: unknown } | undefined)?.hidden === true
+				if (!hidden && typeof seen?.at === "number" && now - seen.at <= PAGE_CLOSED_AFTER_SECONDS) {
+					continue
+				}
+				if (!isPushSubscription(record.value)) {
+					continue
+				}
+				try {
+					const status = await sendWebPush(record.value, payload, keys, this.url.origin)
+					if (status === 404 || status === 410) {
+						await this.request("relay_store_remove", `${this.route("store", "push", deviceId)}&remove=1`, {
+							method: "POST",
+							headers: this.headers(),
+							body: "{}",
+						})
+						Logger.record(`Relay ${this.status.host}: device ${deviceId}'s push subscription is gone and was removed`)
+					} else if (status < 200 || status >= 300) {
+						Logger.warn(
+							`Relay ${this.status.host}: a notice to device ${deviceId} was refused by its push service (${status})`,
+						)
+					}
+				} catch (error) {
+					Logger.warn(
+						`Relay ${this.status.host}: a notice could not be pushed to device ${deviceId}: ${error instanceof Error ? error.message : String(error)}`,
+					)
+				}
+			}
+		} catch (error) {
+			Logger.warn(
+				`Relay ${this.status.host}: notices could not be pushed for chat ${chatId}: ${error instanceof Error ? error.message : String(error)}`,
 			)
 		}
 	}
@@ -1727,9 +1994,22 @@ export class RelayLink {
 		const removing = (url: string) => `${url}&remove=1`
 		return {
 			host: () => this.status.host,
-			listDevices: async () =>
-				(await send<{ devices?: (RelayDevice & { rights?: string[] })[] }>("relay_devices", this.route("devices"), "GET"))
-					.devices ?? [],
+			listDevices: async () => {
+				const devices =
+					(
+						await send<{ devices?: (RelayDevice & { rights?: string[] })[] }>(
+							"relay_devices",
+							this.route("devices"),
+							"GET",
+						)
+					).devices ?? []
+				// The device check runs this every few seconds; with debug logging on, it also reads the presence
+				// store, so each device's new presence time reaches the log. Only the log uses the result.
+				if (Logger.isDebugEnabled()) {
+					await this.presence()
+				}
+				return devices
+			},
 			removeDevice: async (deviceId) => {
 				await send("relay_device_remove", this.route("devices", deviceId, "remove"), "POST")
 			},
@@ -1760,16 +2040,7 @@ export class RelayLink {
 				((await send<{ assets?: { name: string }[] }>("relay_assets", this.route("assets"), "GET")).assets ?? []).map(
 					(asset) => asset.name,
 				),
-			writeAsset: async (name, type, body) => {
-				const response = await fetch(`${this.route("asset", name)}&type=${encodeURIComponent(type)}`, {
-					method: "POST",
-					headers: { Authorization: `Bearer ${this.key}`, "Content-Type": type },
-					body,
-				})
-				if (!response.ok) {
-					throw new Error(`relay_asset_write_${response.status}`)
-				}
-			},
+			writeAsset: (name, type, body) => this.sendAsset(name, type, body),
 			removeAsset: async (name) => {
 				await send("relay_asset_remove", this.route("asset", name, "remove"), "POST")
 			},
@@ -1817,14 +2088,16 @@ export class RelayLink {
 	/**
 	 * Takes in what `health` says: the abilities, the chat display code, the page's headers, the
 	 * server's details and the notice. Done on connecting, and again when a re-read finds the
-	 * installed base changed while the link was up.
+	 * installed base or the chat display code it serves changed while the link was up.
 	 */
 	private async applyHealth(health: RelayHealth): Promise<void> {
 		this.healthVersion = health.version ?? ""
+		this.healthDisplayVersion = health.displayVersion ?? ""
 		this.healthReadAt = Date.now()
 		this.abilities = abilitiesOf(health)
 		await this.keepTable()
 		await this.keepDisplayCurrent(health)
+		await this.keepPushAssets()
 		await this.keepPageHeaders(health)
 		await this.keepPagePolicy().catch((error) =>
 			Logger.error(
@@ -1869,6 +2142,25 @@ export class RelayLink {
 	}
 
 	/**
+	 * Reads `health` again and takes it in when the installed base, its abilities or the chat display code it
+	 * serves changed since the link last took it in: a newer build's code arriving after this link connected,
+	 * or an upload of a new installed base. Run once a minute while the link is up.
+	 */
+	private async rereadHealth(): Promise<void> {
+		const health = await this.checkHealth()
+		this.healthReadAt = Date.now()
+		const abilities = abilitiesOf(health)
+		const changed =
+			(health.version ?? "") !== this.healthVersion ||
+			(health.displayVersion ?? "") !== this.healthDisplayVersion ||
+			abilities.length !== this.abilities.length ||
+			abilities.some((ability) => !this.abilities.includes(ability))
+		if (changed) {
+			await this.applyHealth(health)
+		}
+	}
+
+	/**
 	 * While a notice asks for a new installed base, reads `health` again at most once per
 	 * `healthRereadMs`, so an upload is noticed without Remote Control being turned off and on.
 	 */
@@ -1888,6 +2180,14 @@ export class RelayLink {
 			Logger.record(`Relay ${this.status.host}: its index.php is now v${health.version ?? "unknown"}`)
 			await this.applyHealth(health)
 		}
+	}
+
+	/**
+	 * This build's chat display label, sent with the page headers to a relay that keeps it, so headers a newer
+	 * build set are not replaced by an extension from before labels.
+	 */
+	private headersLabel(relayKeepsIt: boolean): { label?: string } {
+		return relayKeepsIt && this.ownDisplayLabel ? { label: this.ownDisplayLabel } : {}
 	}
 
 	/**
@@ -1911,7 +2211,10 @@ export class RelayLink {
 			await this.request("relay_headers", this.route("headers"), {
 				method: "POST",
 				headers: this.headers(),
-				body: JSON.stringify({ headers: { ...headers, [PAGE_CACHE_HEADER]: PAGE_CACHE_VALUE } }),
+				body: JSON.stringify({
+					headers: { ...headers, [PAGE_CACHE_HEADER]: PAGE_CACHE_VALUE },
+					...this.headersLabel(relayCan(health, "labelled-headers")),
+				}),
 			})
 		} catch (error) {
 			Logger.error(
@@ -2056,6 +2359,32 @@ export class RelayLink {
 			return true
 		} catch (error) {
 			Logger.warn(`Relay post failed (${this.status.host}): ${error instanceof Error ? error.message : String(error)}`)
+			return false
+		}
+	}
+
+	/**
+	 * Adds one notice to the `notices` list for a chat this window answers: the chat's id, its name and
+	 * the event, never its content. Not on a relay without a table, which has no list. A failed write is
+	 * logged and changes nothing else.
+	 */
+	async postNotice(chatId: string, name: string, event: string): Promise<boolean> {
+		if (this.status.state !== "connected" || !this.holds(chatId) || !this.can("table")) {
+			return false
+		}
+		try {
+			const sentAt = Date.now()
+			await this.request("relay_notice", this.route("store", "notices", NOTICES_STREAM), {
+				method: "POST",
+				headers: this.headers(),
+				body: JSON.stringify({ events: [{ chat: chatId, name, event, sentAt }] }),
+			})
+			await this.pushToClosedPages(chatId, name, event, sentAt)
+			return true
+		} catch (error) {
+			Logger.warn(
+				`Relay could not add a notice for chat ${chatId} (${event}): ${error instanceof Error ? error.message : String(error)}`,
+			)
 			return false
 		}
 	}

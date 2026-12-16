@@ -1,5 +1,6 @@
 import { dirname, resolve as resolvePath } from "node:path"
 import { type CoreSessionConfig, resolveCompactionTriggerTokens } from "@cline/core"
+import type { ModelProfile } from "@shared/model-profiles"
 import type { StateManager } from "@/core/storage/StateManager"
 import type { ClineMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
@@ -25,6 +26,15 @@ export function imageLimitsFromSettings(stateManager: Pick<StateManager, "getGlo
 	})
 }
 
+/** Cline Cubed: a chat's own profile's image limits, in bytes ("Images sent to the model" in the profile). */
+export function imageLimitsFromProfile(profile: ModelProfile): ImageLimits {
+	return imageLimitsFromMegabytes({
+		total: profile.images.imagesTotalLimitMb,
+		perImageEncoded: profile.images.imagesPerImageLimitMb,
+		perImageDecoded: profile.images.imagesPerImageDecodedLimitMb,
+	})
+}
+
 export interface SdkSessionConfigBuilderOptions {
 	stateManager: StateManager
 	emitHookMessage: HookMessageEmitter
@@ -33,6 +43,11 @@ export interface SdkSessionConfigBuilderOptions {
 	onConsecutiveMistakeLimitReached?: CoreSessionConfig["onConsecutiveMistakeLimitReached"]
 	/** Read by the image-descriptions extension for the Image Mode model and the main model's image support. */
 	providerConfigStore?: ProviderConfigStore
+	/**
+	 * Cline Cubed: the named chat's own profile for a mode, read from the chat's record when it is not
+	 * held yet, or undefined when the chat follows the default.
+	 */
+	getChatProfile?: (sessionId: string | undefined, mode: "plan" | "act") => Promise<ModelProfile | undefined>
 }
 
 /**
@@ -60,7 +75,11 @@ export class SdkSessionConfigBuilder {
 	}
 
 	async build(input: SessionConfigInput): Promise<Awaited<ReturnType<typeof buildSessionConfig>>> {
-		const config = await buildSessionConfig(input)
+		// Cline Cubed: a chat on its own profile is built from it. A caller may give the profile itself
+		// (a chat that has no id yet); otherwise it is found by the chat's id.
+		const profile =
+			input.profile ?? (await this.options.getChatProfile?.(input.sessionId, input.mode === "plan" ? "plan" : "act"))
+		const config = await buildSessionConfig(profile ? { ...input, profile } : input)
 		if (config.providerId && !config.modelId && !providerModelIsSetByProvider(config.providerId)) {
 			config.modelId = NO_MODEL_SELECTED_ID
 		}
@@ -72,7 +91,8 @@ export class SdkSessionConfigBuilder {
 
 		const modelInfo = config.knownModels?.[config.modelId]
 		// The user's image limits reach the engine's own budget, so the two agree.
-		const limits = imageLimitsFromSettings(this.options.stateManager)
+		// A chat on its own profile uses the profile's own limits.
+		const limits = profile ? imageLimitsFromProfile(profile) : imageLimitsFromSettings(this.options.stateManager)
 		config.mediaBudget = {
 			maxTotalMediaBytes: limits.maxTotalBytes,
 			maxImageEncodedBytes: limits.maxImageEncodedBytes,
@@ -117,7 +137,8 @@ export class SdkSessionConfigBuilder {
 				// Base URL change now reaches in open chats; the answer is remembered per address.
 				isEndpointLocal: createEndpointLocalCheck(() => ({
 					providerId: config.providerId,
-					baseUrl: this.currentBaseUrl(config.providerId) ?? config.baseUrl,
+					// A chat on its own profile keeps the profile's address, whatever the provider record holds.
+					baseUrl: profile ? config.baseUrl : (this.currentBaseUrl(config.providerId) ?? config.baseUrl),
 				})),
 				compactionTriggerTokens: modelInfo ? resolveCompactionTriggerTokens(modelInfo) : undefined,
 				emitWarning: (text, sessionId) => {
@@ -135,6 +156,7 @@ export class SdkSessionConfigBuilder {
 				providerConfigStore: this.options.providerConfigStore,
 				emitNotice,
 				mode: input.mode,
+				profile,
 			}),
 			// Cline Cubed: a suggested consent reply for the chat input after a reply that asks for one.
 			createConsentSuggestionExtension({

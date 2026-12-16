@@ -38,6 +38,7 @@ import { applyConversationResidency } from "@shared/conversation-snapshot"
 import type { ClineApiReqInfo, ClineMessage, ExtensionState, TurnPhase } from "@shared/ExtensionMessage"
 import { getApiMetrics, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { chatDisplayTitle, type HistoryItem } from "@shared/HistoryItem"
+import type { ChatProfileView, ModelProfile } from "@shared/model-profiles"
 import { DeleteAllTaskHistoryCount, type GetTaskHistoryRequest, TaskHistoryArray, TaskResponse } from "@shared/proto/cline/task"
 import type { Settings } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
@@ -66,6 +67,8 @@ import { ClineAccountService } from "./account-service"
 import { AuthService, LogoutReason } from "./auth-service"
 import { BUILTIN_SLASH_COMMANDS } from "./builtin-slash-commands"
 import { ChatModeStore } from "./chat-mode-store"
+import type { ChatProfileNames } from "./chat-profile-record"
+import { type ChatProfileMode, ChatProfileStore, resolveChatProfile } from "./chat-profile-store"
 import { buildStartSessionInput, createHistoryItemFromSession } from "./cline-session-factory"
 import { describesInReplyNow } from "./image-descriptions-extension"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
@@ -158,6 +161,9 @@ function usesClineAccountAuth(providerId: string): boolean {
 	return getProviderAuthStorageId(providerId) === "cline"
 }
 
+/** Cline Cubed: where the sign-in retry is kept for a chat whose first message never started it. */
+const NO_CHAT_RETRY_KEY = ""
+
 function metadataBoolean(metadata: SessionHistoryRecord["metadata"] | undefined, key: string): boolean | undefined {
 	const value = metadata?.[key]
 	return typeof value === "boolean" ? value : undefined
@@ -239,6 +245,10 @@ export class Controller {
 	private mode: SdkModeCoordinator
 	/** Cline Cubed: each chat's own mode — Plan or Act, and its five auto-approve options. */
 	private chatModes: ChatModeStore
+	/** Cline Cubed: each chat's own Plan and Act profile, by name. */
+	private chatProfiles: ChatProfileStore
+	/** Chats whose session is to be rebuilt from its profile once the chat is idle. */
+	private readonly pendingProfileRebuilds = new Set<string>()
 	private mcpTools: SdkMcpCoordinator
 	private terminalExecutionMode: SdkTerminalExecutionModeCoordinator
 	private providerChanges: SdkProviderChangeCoordinator
@@ -290,7 +300,13 @@ export class Controller {
 	// Private state kept for stub compatibility
 	private backgroundCommandRunning = false
 	private backgroundCommandTaskId?: string
-	private pendingClineAuthRetryPrompt?: string
+	/**
+	 * Cline Cubed: the prompt a "Sign in to Cline" row retries once the person has signed in, per chat.
+	 * Keyed by the chat the row is in; a new chat's first message, which gets VS Code's own sign-in
+	 * message instead of rows, is kept under NO_CHAT_RETRY_KEY. Stock Cline kept one prompt for its one
+	 * chat.
+	 */
+	private readonly pendingClineAuthRetryPrompts = new Map<string, string>()
 	checkpointRestoreInput?: ExtensionState["checkpointRestoreInput"]
 
 	// Timer for periodic remote config fetching (enterprise policy enforcement)
@@ -429,6 +445,14 @@ export class Controller {
 			emitSessionMessage: (msg, sessionId) => this.messages.emitHookMessage(msg, sessionId),
 			onConsecutiveMistakeLimitReached: (context) => this.interactions.handleConsecutiveMistakeLimitReached(context),
 			providerConfigStore: this.providerConfigStore,
+			// The store is made later in this constructor; the closure only runs when a session is built.
+			getChatProfile: async (sessionId, mode) => {
+				if (!sessionId || !this.chatProfiles) {
+					return undefined
+				}
+				await this.chatProfiles.load(sessionId)
+				return this.chatProfiles.profileFor(sessionId, mode)
+			},
 		})
 		this.diffEdits = new SdkDiffEditCoordinator({
 			getCwd: () => this.getWorkspaceRoot(),
@@ -489,6 +513,7 @@ export class Controller {
 				this.taskProxies.delete(sessionId)
 				this.turnStateTrackers.delete(sessionId)
 				this.disposeTranslatorFor(sessionId)
+				this.pendingClineAuthRetryPrompts.delete(sessionId)
 			},
 			beforeStartSession: () => this.ensureRemoteConfigForSessionStart(),
 			getRemoteConfigIntegration: () => this.remoteConfigCoreIntegration,
@@ -531,9 +556,10 @@ export class Controller {
 				// A turn failed — the UI shows error recovery (Retry / Sign In / Add Credits).
 				void this.diffEdits.discardAllPreviews("turn error")
 				// The FAILING session's phase — a background chat's turn failure must not mark
-				// the focused chat "error".
-				this.setPhaseForSession("error", undefined, sessionId)
+				// the focused chat "error". The Cline sign-in and credits rows set it themselves, tied
+				// to their failed row; set here too, "Notify me" would announce the error twice.
 				if (error instanceof MissingModelError) {
+					this.setPhaseForSession("error", undefined, sessionId)
 					// A settings state, not a provider failure: show it in this chat only.
 					this.messages.emitHookMessage(
 						{ ts: Date.now(), type: "say", say: "error", text: error.message, partial: false },
@@ -543,7 +569,9 @@ export class Controller {
 					return
 				}
 				const errorMessage = error instanceof Error ? error.message : String(error)
-				const providerId = this.getSessionProviderId(sessionId) ?? this.getActiveProviderId()
+				// Cline Cubed: the failing chat's own provider (not the manifest's first one, not the
+				// chat in front's).
+				const providerId = this.chatProviderId(sessionId)
 				const isClineAuthError =
 					isClineManagedProvider(providerId) &&
 					(errorMessage.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
@@ -558,7 +586,7 @@ export class Controller {
 						errorType: PROVIDER_FAILURE_ERROR_TYPE.AUTH,
 						failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
 					})
-					this.emitClineAuthError()
+					this.emitClineAuthError(undefined, sessionId)
 				} else if (isClineManagedProvider(providerId) && this.isClineBalanceError(errorMessage)) {
 					this.captureProviderFailure({
 						sessionId,
@@ -567,8 +595,9 @@ export class Controller {
 						errorType: PROVIDER_FAILURE_ERROR_TYPE.BALANCE,
 						failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
 					})
-					this.emitClineBalanceError(errorMessage)
+					this.emitClineBalanceError(errorMessage, sessionId)
 				} else {
+					this.setPhaseForSession("error", undefined, sessionId)
 					this.captureProviderFailure({
 						sessionId,
 						error,
@@ -607,6 +636,15 @@ export class Controller {
 			readStored: (sessionId) => this.taskHistory.readChatMode(sessionId),
 			writeStored: (sessionId, state) => this.taskHistory.rememberChatMode(sessionId, state),
 		})
+		this.chatProfiles = new ChatProfileStore({
+			readProfiles: () => {
+				const stored = this.stateManager.getGlobalStateKey("modelProfiles")
+				return Array.isArray(stored) ? stored : []
+			},
+			readStored: (sessionId) => this.taskHistory.readChatProfiles(sessionId),
+			writeStored: (sessionId, names) => this.taskHistory.rememberChatProfiles(sessionId, names),
+			onProfileGone: (sessionId, mode, name) => this.noteChatProfileGone(sessionId, mode, name),
+		})
 		this.mode = new SdkModeCoordinator({
 			stateManager: this.stateManager,
 			sessions: this.sessions,
@@ -621,7 +659,7 @@ export class Controller {
 			loadInitialMessages: async (sdkHost, sessionId) =>
 				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
 			buildStartSessionInput,
-			emitClineAuthError: () => this.emitClineAuthErrorWithTelemetry(),
+			emitClineAuthError: (sessionId) => this.emitClineAuthErrorWithTelemetry(undefined, sessionId),
 			resetMessageTranslator: (sessionId) => {
 				if (sessionId && this.task?.taskId === sessionId) {
 					this.messageTranslatorState.reset()
@@ -709,8 +747,8 @@ export class Controller {
 			loadInitialMessages: (sessionHost, taskId) => this.sessionHistory.loadInitialMessages(sessionHost, taskId),
 			buildStartSessionInput,
 			resolveContextMentions: (text) => this.resolveContextMentions(text),
-			isClineManagedProviderActive: () => this.isClineManagedProviderActive(),
-			emitClineAuthError: () => this.emitClineAuthErrorWithTelemetry(),
+			isClineManagedProviderForChat: (sessionId) => this.isClineManagedProviderForChat(sessionId),
+			emitClineAuthError: (sessionId) => this.emitClineAuthErrorWithTelemetry(undefined, sessionId),
 			resetMessageTranslator: (sessionId) => this.resetMessageTranslatorAndFence(sessionId),
 			postStateToWebview: (sessionId) => this.postStateToWebview(sessionId),
 			onResumeFailed: (sessionId) => {
@@ -773,7 +811,7 @@ export class Controller {
 			buildStartSessionInput,
 			createHistoryItemFromSession,
 			clearTask: async (options) => {
-				this.pendingClineAuthRetryPrompt = undefined
+				this.forgetClineAuthRetryPrompts(options?.endSessionId)
 				await this.taskControl.clearTask(options)
 			},
 			setTask: (task) => {
@@ -797,8 +835,8 @@ export class Controller {
 			createTempSessionHost: () => this.createRemoteConfigAwareSessionHost(),
 			loadInitialMessages: (reader, taskId) => this.sessionHistory.loadInitialMessages(reader, taskId),
 			resolveContextMentions: (text) => this.resolveContextMentions(text),
-			isClineManagedProviderActive: () => this.isClineManagedProviderActive(),
-			emitClineAuthError: (task) => this.emitClineAuthErrorWithTelemetry(task),
+			isClineManagedProviderForChat: (sessionId) => this.isClineManagedProviderForChat(sessionId),
+			emitClineAuthError: (task, sessionId) => this.emitClineAuthErrorWithTelemetry(task, sessionId),
 			captureProviderApiError: (event) => this.captureProviderFailure(event),
 			postStateToWebview: () => this.postStateToWebview(),
 			setTurnPhase: (phase, anchorTs, sessionId) => this.setPhaseForSession(phase, anchorTs, sessionId),
@@ -808,6 +846,9 @@ export class Controller {
 			newChatModeState: (taskSettings) => this.newChatModeState(taskSettings),
 			holdChatMode: (sessionId, state) => this.chatModes.hold(sessionId, state),
 			persistChatMode: (sessionId) => this.chatModes.persist(sessionId),
+			startChatProfiles: (mode, chosen) => this.startChatProfiles(mode, chosen),
+			holdChatProfiles: (sessionId, names) => this.chatProfiles.hold(sessionId, names),
+			persistChatProfiles: (sessionId) => this.chatProfiles.persist(sessionId),
 			loadChatMode: async (sessionId) => (await this.chatModes.load(sessionId)).mode,
 		})
 		this.compaction = new SdkCompactionCoordinator({
@@ -834,7 +875,12 @@ export class Controller {
 			stateManager: this.stateManager,
 			getTask: () => this.task,
 			postStateToWebview: (sessionId) => this.postStateToWebview(sessionId),
-			setTurnPhase: (phase, anchorTs, sessionId) => this.getTurnStateTrackerFor(sessionId).set(phase, anchorTs),
+			// Writes the chat's own tracker only, as before; the listener hears it too, or "Notify me"
+			// never learns a turn ended.
+			setTurnPhase: (phase, anchorTs, sessionId) => {
+				this.getTurnStateTrackerFor(sessionId).set(phase, anchorTs)
+				this.tellTurnPhaseListener(phase, anchorTs, sessionId)
+			},
 			getTurnPhase: (sessionId) => this.getTurnStateTrackerFor(sessionId).currentPhase,
 			captureProviderApiError: (event) => this.captureProviderFailure(event),
 			beginProviderFailureTelemetryTurn: () => this.beginProviderFailureTelemetryTurn(),
@@ -893,6 +939,11 @@ export class Controller {
 	private handleProviderConfigChange(event: ProviderConfigChange): void {
 		this.scheduleProviderConfigStatePost()
 
+		// Cline Cubed: a chat on its own profile does not follow a change to the shared setup.
+		if (this.focusedChatHasOwnProfile()) {
+			return
+		}
+
 		if (event.kind === "selection" && this.isSelectionForActiveModeProvider(event)) {
 			// Cline Cubed: a swap in place changes only the model id. When the temperature, max output,
 			// context window or another setting stored with the selection differs from what the focused
@@ -929,7 +980,233 @@ export class Controller {
 	}
 
 	handleApiConfigurationChanged(previous: ApiConfiguration, next: ApiConfiguration): void {
+		// Cline Cubed: a chat on its own profile does not follow a change to the shared setup.
+		if (this.focusedChatHasOwnProfile()) {
+			return
+		}
 		this.providerChanges.handleApiConfigurationChanged(previous, next)
+	}
+
+	/** Cline Cubed: whether the focused chat runs on a profile of its own in its current mode. */
+	private focusedChatHasOwnProfile(): boolean {
+		const focused = this.sessions?.getActiveSession()
+		return !!focused && !!this.chatProfiles?.profileFor(focused.sessionId, this.chatModes.getMode(focused.sessionId))
+	}
+
+	/** Cline Cubed: the named chat's own profile for a mode, or undefined when it follows the default. */
+	getChatProfile(sessionId: string | undefined, mode: Mode): ModelProfile | undefined {
+		return this.chatProfiles.profileFor(sessionId, mode === "plan" ? "plan" : "act")
+	}
+
+	/**
+	 * Cline Cubed: the profiles a new chat starts with. The profile its tab chose covers the chat's
+	 * mode, and both modes when Plan and Act share one model, with the effort chosen there. With none
+	 * chosen, each mode takes the default's profile when the default's setup matches a saved profile;
+	 * a mode whose default matches none follows the shared setup, as before.
+	 */
+	async startChatProfiles(
+		mode: Mode,
+		chosen: { name: string; effort?: string } | undefined,
+	): Promise<{ names: ChatProfileNames; profile?: ModelProfile }> {
+		const stored = this.stateManager.getGlobalStateKey("modelProfiles")
+		const profiles: ModelProfile[] = Array.isArray(stored) ? stored : []
+		const chatMode: ChatProfileMode = mode === "plan" ? "plan" : "act"
+		const names: ChatProfileNames = {}
+		const chosenName = chosen?.name.trim()
+		if (chosenName && profiles.some((profile) => profile.name === chosenName)) {
+			const modes: ChatProfileMode[] = this.stateManager.getGlobalSettingsKey("planActSeparateModelsSetting")
+				? [chatMode]
+				: ["plan", "act"]
+			for (const m of modes) {
+				names[m] = chosenName
+				if (chosen?.effort) {
+					names[m === "plan" ? "planEffort" : "actEffort"] = chosen.effort
+				}
+			}
+		}
+		try {
+			const { listModelProfiles } = await import("@core/profiles/modelProfiles")
+			for (const m of ["plan", "act"] as const) {
+				if (names[m]) {
+					continue
+				}
+				const view = listModelProfiles(this, m)
+				if (view.activeName && !view.activeEdited) {
+					names[m] = view.activeName
+				}
+			}
+		} catch (error) {
+			Logger.warn("[SdkController] Could not read the default profile for a new chat:", error)
+		}
+		return { names, profile: resolveChatProfile(profiles, names, chatMode).profile }
+	}
+
+	/**
+	 * Cline Cubed: a chat's own profile as its panel and the Remote Control page show it, for a mode,
+	 * or undefined when the chat follows the default.
+	 */
+	async chatProfileView(sessionId: string, mode: Mode): Promise<ChatProfileView | undefined> {
+		await this.chatProfiles.load(sessionId)
+		const chatMode: ChatProfileMode = mode === "plan" ? "plan" : "act"
+		const own = this.chatProfiles.profileFor(sessionId, chatMode)
+		if (!own) {
+			return undefined
+		}
+		const active = this.stateManager.getGlobalStateKey("modelProfileActive")
+		const defaultName = (active && typeof active === "object" ? active[chatMode] : undefined) ?? ""
+		const { chatProfileView } = await import("@core/profiles/chatProfileView")
+		return chatProfileView(own, defaultName)
+	}
+
+	/**
+	 * Cline Cubed: sets the effort of one chat that runs on its own profile, for the chat's mode (both
+	 * modes when Plan and Act share one model), and rebuilds that chat alone. Answers false, changing
+	 * nothing, for a chat that follows the default or a level its model does not take.
+	 */
+	async setChatProfileEffort(sessionId: string, mode: Mode, effort: string): Promise<boolean> {
+		const view = await this.chatProfileView(sessionId, mode)
+		if (!view?.effortLevels?.some((level) => level === effort)) {
+			return false
+		}
+		const chatMode: ChatProfileMode = mode === "plan" ? "plan" : "act"
+		const modes: ChatProfileMode[] = this.stateManager.getGlobalSettingsKey("planActSeparateModelsSetting")
+			? [chatMode]
+			: ["plan", "act"]
+		this.chatProfiles.setEffort(sessionId, modes, effort)
+		await this.postStateToWebview(sessionId)
+		this.requestChatProfileRebuild(sessionId)
+		return true
+	}
+
+	/** Cline Cubed: the named chat's own profile names, read from its record when not held yet. */
+	async loadChatProfileNames(sessionId: string): Promise<ChatProfileNames> {
+		return this.chatProfiles.load(sessionId)
+	}
+
+	/**
+	 * Cline Cubed: sets one chat's own profile for the modes and rebuilds that chat alone, by its id,
+	 * once it is idle. Nothing shared is written, and no other chat changes.
+	 */
+	async setChatProfile(sessionId: string, modes: ChatProfileMode[], name: string): Promise<void> {
+		await this.chatProfiles.load(sessionId)
+		this.chatProfiles.set(sessionId, modes, name)
+		await this.postStateToWebview(sessionId)
+		this.requestChatProfileRebuild(sessionId)
+	}
+
+	/**
+	 * Cline Cubed: a saved profile was saved again, renamed or deleted. Each loaded chat on it is read
+	 * again (a rename is followed, a deleted profile falls back to the default with a note), shown, and
+	 * rebuilt so it runs on what the profile holds now.
+	 */
+	handleModelProfileChanged(name: string): void {
+		for (const sessionId of this.chatProfiles.chatsOn(name)) {
+			this.chatProfiles.profileFor(sessionId, "plan")
+			this.chatProfiles.profileFor(sessionId, "act")
+			void this.postStateToWebview(sessionId).catch((error) =>
+				Logger.error(`[SdkController] Could not show ${sessionId} its changed profile:`, error),
+			)
+			this.requestChatProfileRebuild(sessionId)
+		}
+	}
+
+	/** Cline Cubed: tells a chat, once, that its profile was deleted and it now follows the default. */
+	private noteChatProfileGone(sessionId: string, mode: ChatProfileMode, name: string): void {
+		const active = this.stateManager.getGlobalStateKey("modelProfileActive")
+		const defaultName = active && typeof active === "object" ? active[mode] : undefined
+		this.messages.emitHookMessage(
+			{
+				ts: Date.now(),
+				type: "say",
+				say: "notice",
+				text: defaultName
+					? `The profile "${name}" was deleted. This chat now uses "${defaultName}", the profile new chats start on.`
+					: `The profile "${name}" was deleted. This chat now uses the settings in Settings → API Configuration.`,
+				partial: false,
+			},
+			sessionId,
+		)
+	}
+
+	/** Cline Cubed: asks for one chat's session to be rebuilt from its profile; done once the chat is idle. */
+	private requestChatProfileRebuild(sessionId: string): void {
+		this.pendingProfileRebuilds.add(sessionId)
+		void this.drainChatProfileRebuilds()
+	}
+
+	private async drainChatProfileRebuilds(): Promise<void> {
+		for (const sessionId of [...this.pendingProfileRebuilds]) {
+			const session = this.sessions.getLiveSession(sessionId)
+			if (!session) {
+				// Not open: its next session is built from its profile anyway.
+				this.pendingProfileRebuilds.delete(sessionId)
+				continue
+			}
+			if (session.isRunning) {
+				continue
+			}
+			this.pendingProfileRebuilds.delete(sessionId)
+			try {
+				await this.sessionRebuilds.runExclusive(() => this.rebuildChatSessionFromItsProfile(sessionId))
+			} catch (error) {
+				Logger.error(`[SdkController] Failed to rebuild ${sessionId} for its profile:`, error)
+			}
+		}
+	}
+
+	/**
+	 * Cline Cubed: rebuilds one chat's session, by id, from its own profile (or the default, when it
+	 * has none), keeping its conversation and leaving the focus and every other chat alone. The same
+	 * steps a Plan/Act switch takes for the chat it names (`sdk-mode-coordinator.ts`).
+	 */
+	private async rebuildChatSessionFromItsProfile(sessionId: string): Promise<void> {
+		const session = this.sessions.getLiveSession(sessionId)
+		if (!session || session.isRunning) {
+			return
+		}
+		const cwd = await this.getWorkspaceRoot()
+		const mode = this.chatModes.getMode(sessionId)
+		try {
+			const initialMessages = await this.sessionHistory.loadInitialMessages(session.sdkHost, sessionId)
+			const config = await this.sessionConfigBuilder.build({ cwd, mode, sessionId })
+			config.sessionId = sessionId
+			Logger.log(
+				`[SdkController] Rebuilding session ${sessionId} for its profile: provider=${config.providerId}, model=${config.modelId}`,
+			)
+			const result = await this.sessions.replaceActiveSession({
+				expectedSession: session,
+				startInput: buildStartSessionInput(config, { cwd, mode }),
+				...(initialMessages ? { initialMessages } : {}),
+				disposeReason: "profileChange",
+				keepFocusElsewhere: true,
+			})
+			if (!result) {
+				// The chat started running in the meantime: try again when it is idle.
+				this.pendingProfileRebuilds.add(sessionId)
+				return
+			}
+			const task = this.taskForSessionOrFocused(sessionId)
+			if (task && task.taskId !== result.startResult.sessionId) {
+				task.taskId = result.startResult.sessionId
+			}
+			if (this.task?.taskId === result.startResult.sessionId) {
+				this.messageTranslatorState.reset()
+			}
+			this.resetMessageTranslatorAndFence(result.startResult.sessionId)
+			await this.postStateToWebview(result.startResult.sessionId)
+		} catch (error) {
+			Logger.error(`[SdkController] Failed to rebuild ${sessionId} for its profile:`, error)
+			this.messages.emitHookMessage(
+				{
+					ts: Date.now(),
+					type: "say",
+					say: "error",
+					text: `This chat's profile could not be applied: ${error instanceof Error ? error.message : String(error)}. It may still use its previous setup.`,
+					partial: false,
+				},
+				sessionId,
+			)
+		}
 	}
 
 	/**
@@ -940,6 +1217,10 @@ export class Controller {
 	 * them follow the profile (src/core/profiles/modelProfiles.ts).
 	 */
 	rebuildActiveSessionFromSettings(): void {
+		// Cline Cubed: a chat on its own profile is built from that profile, not from the stored setup.
+		if (this.focusedChatHasOwnProfile()) {
+			return
+		}
 		this.sessionRebuilds.request("provider", () => this.providerChanges.restartActiveSessionForProviderChange())
 	}
 
@@ -948,7 +1229,11 @@ export class Controller {
 	 * provider, in place, so the next message uses it without a window reload.
 	 */
 	async applyProviderConnectionChange(providerId: string, changes: ProviderConnectionChanges): Promise<void> {
-		const sessions = (this.sessions?.listSessions() ?? []).map((session) => ({
+		// Cline Cubed: a chat on its own profile keeps the profile's address and is left out.
+		const followingShared = (this.sessions?.listSessions() ?? []).filter(
+			(session) => !this.chatProfiles.profileFor(session.sessionId, this.chatModes.getMode(session.sessionId)),
+		)
+		const sessions = followingShared.map((session) => ({
 			sessionId: session.sessionId,
 			providerId: session.startConfig?.providerId,
 			update: async (update: ProviderConnectionChanges) => {
@@ -979,6 +1264,9 @@ export class Controller {
 
 	private handleSessionBecameIdle(): void {
 		this.sessionRebuilds?.sessionBecameIdle()
+		if (this.pendingProfileRebuilds.size > 0) {
+			void this.drainChatProfileRebuilds()
+		}
 	}
 
 	private isSelectionForActiveModeProvider(event: Extract<ProviderConfigChange, { kind: "selection" }>): boolean {
@@ -1449,8 +1737,10 @@ export class Controller {
 		if (sessionId && activeSession?.sessionId !== sessionId) {
 			return undefined
 		}
+		// Cline Cubed: the start config first. A Plan/Act switch rebuilds the session under the same id,
+		// and the stored manifest keeps naming the provider the chat was FIRST started with.
 		const providerId =
-			activeSession?.startResult?.manifest?.provider?.trim() || activeSession?.startConfig?.providerId?.trim()
+			activeSession?.startConfig?.providerId?.trim() || activeSession?.startResult?.manifest?.provider?.trim()
 		return providerId && providerId !== "unknown" ? providerId : undefined
 	}
 
@@ -1459,7 +1749,8 @@ export class Controller {
 		if (sessionId && activeSession?.sessionId !== sessionId) {
 			return undefined
 		}
-		const modelId = activeSession?.startResult?.manifest?.model?.trim() || activeSession?.startConfig?.modelId?.trim()
+		// Cline Cubed: the start config first, as in getSessionProviderId.
+		const modelId = activeSession?.startConfig?.modelId?.trim() || activeSession?.startResult?.manifest?.model?.trim()
 		return modelId && modelId !== "unknown" ? modelId : undefined
 	}
 
@@ -1468,10 +1759,58 @@ export class Controller {
 	}
 
 	/**
-	 * Check if the active API provider uses Cline account auth for the current mode.
+	 * Cline Cubed: the provider a chat runs on: the one its live session was last started with, else
+	 * the provider set for that chat's own mode. Stock Cline asked the active provider, which with
+	 * several chats open is the provider of the chat in front's mode, not the chat's.
+	 *
+	 * The start config comes first: a Plan/Act switch rebuilds the session under the same id, and the
+	 * stored manifest keeps naming the provider the chat was FIRST started with.
 	 */
-	private isClineManagedProviderActive(): boolean {
-		return isClineManagedProvider(this.getActiveProviderId())
+	private chatProviderId(sessionId?: string): string | undefined {
+		const session = sessionId ? this.sessions.getLiveSession(sessionId) : this.sessions.getActiveSession()
+		const fromSession = session?.startConfig?.providerId?.trim() || session?.startResult?.manifest?.provider?.trim()
+		if (fromSession && fromSession !== "unknown") {
+			return fromSession
+		}
+		try {
+			const apiConfig = this.stateManager.getApiConfiguration()
+			const mode = this.chatModes ? this.chatModes.getMode(sessionId ?? this.task?.taskId) : this.focusedChatMode()
+			return mode === "plan" ? apiConfig.planModeApiProvider : apiConfig.actModeApiProvider
+		} catch {
+			return undefined
+		}
+	}
+
+	/**
+	 * Cline Cubed: the model a chat runs on: the task's own model when the chat is the focused task (a
+	 * model changed mid-task shows there first), else the model its live session was last started with.
+	 */
+	private chatModelId(sessionId: string): string | undefined {
+		if (this.task?.taskId === sessionId) {
+			const taskModelId = this.getTaskModelId()
+			if (taskModelId) {
+				return taskModelId
+			}
+		}
+		const session = this.sessions.getLiveSession(sessionId)
+		const modelId = session?.startConfig?.modelId?.trim() || session?.startResult?.manifest?.model?.trim()
+		return modelId && modelId !== "unknown" ? modelId : undefined
+	}
+
+	/** Cline Cubed: whether a chat runs on a provider that uses Cline account sign-in. */
+	private isClineManagedProviderForChat(sessionId?: string): boolean {
+		return isClineManagedProvider(this.chatProviderId(sessionId))
+	}
+
+	/**
+	 * Cline Cubed: drops the sign-in retry a clear makes stale: the named chat's, when a chat is ended,
+	 * and the one kept for a chat that never started, which a new chat replaces.
+	 */
+	private forgetClineAuthRetryPrompts(endSessionId?: string): void {
+		if (endSessionId) {
+			this.pendingClineAuthRetryPrompts.delete(endSessionId)
+		}
+		this.pendingClineAuthRetryPrompts.delete(NO_CHAT_RETRY_KEY)
 	}
 
 	private captureProviderFailure(event: ProviderFailureTelemetry): void {
@@ -1509,11 +1848,11 @@ export class Controller {
 	}
 
 	private emitClineAuthErrorWithTelemetry(task?: string, sessionId?: string): void {
-		this.emitClineAuthError(task)
+		this.emitClineAuthError(task, sessionId)
 		this.captureProviderFailure({
 			sessionId: sessionId ?? this.task?.taskId,
 			error: CLINE_ACCOUNT_AUTH_ERROR_MESSAGE,
-			providerId: this.getActiveProviderId(),
+			providerId: this.chatProviderId(sessionId),
 			errorType: PROVIDER_FAILURE_ERROR_TYPE.AUTH,
 			failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
 		})
@@ -1528,19 +1867,28 @@ export class Controller {
 	 *   1. say:'task'           – the user's message text
 	 *   2. say:'api_req_started' – opens the API request row
 	 *   3. ask:'api_req_failed'  – ClineError JSON → ErrorRow renders auth UI
+	 *
+	 * Cline Cubed: `sessionId` names the chat that failed; the rows, its phase and its retry are that
+	 * chat's. Without it (a new chat's first message, before any session exists) no chat can hold the
+	 * rows: the request that starts a chat does not say which tab it came from, and stock Cline's rows
+	 * landed in whichever chat was started last. That case gets VS Code's own message instead.
 	 */
-	private emitClineAuthError(task?: string): void {
-		const ts = Date.now()
-		this.pendingClineAuthRetryPrompt = task
-
-		if (!this.task) {
-			this.task = createTaskProxy(
-				`auth-error-${ts}`,
-				(text?: string, images?: string[], files?: string[], proxySessionId?: string) =>
-					this.askResponse(text, images, files, proxySessionId),
-				(proxySessionId?: string) => this.cancelTask(proxySessionId),
-			)
+	private emitClineAuthError(task?: string, sessionId?: string): void {
+		const retryKey = sessionId ?? NO_CHAT_RETRY_KEY
+		if (task === undefined) {
+			this.pendingClineAuthRetryPrompts.delete(retryKey)
+		} else {
+			this.pendingClineAuthRetryPrompts.set(retryKey, task)
 		}
+
+		if (!sessionId) {
+			this.offerClineSignInForNewChat(task).catch((error) => {
+				Logger.error("[SdkController] Cline sign-in message for a new chat failed:", error)
+			})
+			return
+		}
+
+		const ts = Date.now()
 
 		const clineError = new ClineError(
 			{ message: CLINE_ACCOUNT_AUTH_ERROR_MESSAGE, status: 401 },
@@ -1576,17 +1924,67 @@ export class Controller {
 			},
 		]
 
-		this.turnStateTracker.set("error", failedAskTs)
+		this.writeClineErrorRows(messages, failedAskTs, sessionId)
+	}
+
+	/**
+	 * Cline Cubed: a new chat's first message on Cline's provider, with no Cline sign-in. VS Code's own
+	 * message offers the sign-in; once it is under way, a second message sends the kept prompt as a
+	 * new chat. A chat started in the meantime drops the kept prompt (`forgetClineAuthRetryPrompts`),
+	 * so a late click sends nothing.
+	 */
+	private async offerClineSignInForNewChat(prompt?: string): Promise<void> {
+		const signIn = "Sign in to Cline"
+		const choice = (
+			await HostProvider.window.showMessage({
+				type: ShowMessageType.ERROR,
+				message: "This chat uses Cline's provider, and you are not signed in to Cline.",
+				options: { items: [signIn] },
+			})
+		).selectedOption
+		if (choice !== signIn) {
+			return
+		}
+		await this.authService.createAuthRequest()
+		if (!prompt) {
+			return
+		}
+		const send = "Send message"
+		const sendChoice = (
+			await HostProvider.window.showMessage({
+				type: ShowMessageType.INFORMATION,
+				message: "When you have signed in to Cline, send the message you typed as a new chat.",
+				options: { items: [send] },
+			})
+		).selectedOption
+		if (sendChoice !== send || this.pendingClineAuthRetryPrompts.get(NO_CHAT_RETRY_KEY) !== prompt) {
+			return
+		}
+		this.pendingClineAuthRetryPrompts.delete(NO_CHAT_RETRY_KEY)
+		await this.initTask(prompt)
+	}
+
+	/**
+	 * Cline Cubed: puts a Cline sign-in or credits failure into the chat that failed: its phase (its own
+	 * tracker, and "Notify me"), its rows and its state. With no chat named, stock Cline's targets: the
+	 * focused tracker and the active session.
+	 */
+	private writeClineErrorRows(messages: ClineMessage[], failedAskTs: number, sessionId?: string): void {
+		if (sessionId) {
+			this.setPhaseForSession("error", failedAskTs, sessionId)
+		} else {
+			this.turnStateTracker.set("error", failedAskTs)
+		}
 
 		this.messages.appendAndEmit(messages, {
 			type: "status",
 			payload: {
-				sessionId: this.sessions.getActiveSession()?.sessionId ?? "",
+				sessionId: sessionId ?? this.sessions.getActiveSession()?.sessionId ?? "",
 				status: "error",
 			},
 		})
 
-		this.postStateToWebview().catch(() => {})
+		this.postStateToWebview(sessionId).catch(() => {})
 	}
 
 	/**
@@ -1611,7 +2009,7 @@ export class Controller {
 	 *   1. say:'api_req_started' – streamingFailedMessage holds the ClineError JSON
 	 *   2. ask:'api_req_failed'  – ClineError JSON → ErrorRow renders balance UI
 	 */
-	private emitClineBalanceError(rawErrorMessage: string): void {
+	private emitClineBalanceError(rawErrorMessage: string, sessionId?: string): void {
 		const ts = Date.now()
 
 		// reshapeErrorForWebview extracts structured fields from the SDK error
@@ -1641,17 +2039,7 @@ export class Controller {
 			},
 		]
 
-		this.turnStateTracker.set("error", failedAskTs)
-
-		this.messages.appendAndEmit(messages, {
-			type: "status",
-			payload: {
-				sessionId: this.sessions.getActiveSession()?.sessionId ?? "",
-				status: "error",
-			},
-		})
-
-		this.postStateToWebview().catch(() => {})
+		this.writeClineErrorRows(messages, failedAskTs, sessionId)
 	}
 
 	// ---- Task lifecycle ----
@@ -1662,6 +2050,8 @@ export class Controller {
 		files?: string[],
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
+		/** Cline Cubed: the profile, and its effort, chosen in the chat's tab before its first message. */
+		chosenProfile?: { name: string; effort?: string },
 	): Promise<string | undefined> {
 		await this.waitForInitialRemoteConfig()
 		// A new task is starting — the agent is about to stream. This write covers the FOCUSED
@@ -1674,7 +2064,7 @@ export class Controller {
 		this.messageTranslatorState.clearTurnOutcome()
 		// Cline Cubed: a chat resumed from history brings its name; a brand new one has none.
 		this.activeTaskCustomTitle = historyItem?.title
-		return this.taskStart.initTask(prompt, images, files, historyItem, taskSettings)
+		return this.taskStart.initTask(prompt, images, files, historyItem, taskSettings, chosenProfile)
 	}
 
 	/**
@@ -1706,6 +2096,11 @@ export class Controller {
 	 *  blast radius of a destructive action before it runs. */
 	liveSessionIds(): string[] {
 		return this.sessions.getLiveSessionIds()
+	}
+
+	/** Cline Cubed: whether this chat's session is in the middle of a turn. A chat not live is not running. */
+	isSessionRunning(sessionId: string): boolean {
+		return !!this.sessions.getLiveSession(sessionId)?.isRunning
 	}
 
 	applyToLiveTasks(fn: (task: TaskProxy) => void): void {
@@ -1754,11 +2149,13 @@ export class Controller {
 		if (!translator) {
 			translator = new MessageTranslatorState(
 				this.messageTranslatorState.getMinter(),
-				() => this.getActiveProviderId(),
+				// Cline Cubed: this chat's own provider and model tag its error rows, so a Buy Credits or
+				// Sign in row in a chat behind another names the chat's provider, not the one in front's.
+				() => this.chatProviderId(sessionId),
 				// Cline Cubed: this session's own mode styles its completion row.
 				() => this.chatModes.getMode(sessionId),
 				() => this.lastKnownWorkspaceRoot,
-				() => this.getTaskModelId() ?? this.getSessionModelId(),
+				() => this.chatModelId(sessionId),
 			)
 			this.translatorStates.set(sessionId, translator)
 		}
@@ -1858,6 +2255,12 @@ export class Controller {
 	private chatOpenedListener?: (sessionId: string) => void
 	setChatOpenedListener(listener: (sessionId: string) => void): void {
 		this.chatOpenedListener = listener
+	}
+
+	/** Cline Cubed: told each time a chat's turn phase is set, for the notifications. No id: the focused chat's. */
+	private turnPhaseListener?: (sessionId: string | undefined, phase: TurnPhase, anchorTs?: number) => void
+	setTurnPhaseListener(listener: (sessionId: string | undefined, phase: TurnPhase, anchorTs?: number) => void): void {
+		this.turnPhaseListener = listener
 	}
 
 	/**
@@ -1981,7 +2384,7 @@ export class Controller {
 	}
 
 	async clearTask(options: { endSessionId?: string } = {}): Promise<void> {
-		this.pendingClineAuthRetryPrompt = undefined
+		this.forgetClineAuthRetryPrompts(options.endSessionId)
 		// No active task — UI returns to idle (input enabled, no buttons/thinking).
 		this.turnStateTracker.set("idle")
 		// Cline Cubed: a clear ends a session ONLY when the caller names it (`endSessionId`).
@@ -2006,9 +2409,16 @@ export class Controller {
 	 * return immediately so the webview stays responsive.
 	 */
 	async askResponse(prompt?: string, images?: string[], files?: string[], targetSessionId?: string): Promise<void> {
-		if (this.pendingClineAuthRetryPrompt !== undefined && this.task?.taskState?.askResponse === "yesButtonClicked") {
-			const retryPrompt = this.pendingClineAuthRetryPrompt
-			this.pendingClineAuthRetryPrompt = undefined
+		// Cline Cubed: the retry of a "Sign in to Cline" row is the clicked chat's own.
+		const respondingTask = this.taskForSessionOrFocused(targetSessionId)
+		const retryKey = respondingTask?.taskId
+		const retryPrompt = retryKey === undefined ? undefined : this.pendingClineAuthRetryPrompts.get(retryKey)
+		if (
+			retryKey !== undefined &&
+			retryPrompt !== undefined &&
+			respondingTask?.taskState?.askResponse === "yesButtonClicked"
+		) {
+			this.pendingClineAuthRetryPrompts.delete(retryKey)
 			await this.initTask(retryPrompt, images, files)
 			return
 		}
@@ -2112,9 +2522,11 @@ export class Controller {
 			// Cline Cubed: the edited chat's own mode, carried to the session the edit starts.
 			const sourceModeState = this.chatModes.get(sourceSessionId)
 			const mode = sourceModeState.mode
-			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle })
+			// Cline Cubed: and its own profiles, so the session the edit starts runs on the same setup.
+			const sourceProfiles = await this.chatProfiles.load(sourceSessionId)
+			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle, sessionId: sourceSessionId })
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
-				this.emitClineAuthErrorWithTelemetry(editedText)
+				this.emitClineAuthErrorWithTelemetry(editedText, sourceSessionId)
 				return
 			}
 
@@ -2160,6 +2572,8 @@ export class Controller {
 			const { startResult, sdkHost } = await this.sessions.startNewSession(startInput)
 			this.chatModes.hold(startResult.sessionId, sourceModeState)
 			this.chatModes.persist(startResult.sessionId)
+			this.chatProfiles.hold(startResult.sessionId, sourceProfiles)
+			this.chatProfiles.persist(startResult.sessionId)
 
 			this.turnStateTracker.set("streaming")
 			this.messageTranslatorState.clearTurnOutcome()
@@ -2229,9 +2643,13 @@ export class Controller {
 		const firstUserMessage = currentMessages.find(isVisibleCheckpointUserMessage)
 		const restoredText = target?.message.text ?? ""
 		const historyTitle = checkpointRunCount === 1 ? restoredText : firstUserMessage?.text || restoredText
-		const config = restoreMessages ? await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle }) : undefined
+		// Cline Cubed: and its own profiles, so the session the restore starts runs on the same setup.
+		const sourceProfiles = await this.chatProfiles.load(activeSession.sessionId)
+		const config = restoreMessages
+			? await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle, sessionId: activeSession.sessionId })
+			: undefined
 		if (config && usesClineAccountAuth(config.providerId) && !config.apiKey) {
-			this.emitClineAuthErrorWithTelemetry(restoredText)
+			this.emitClineAuthErrorWithTelemetry(restoredText, activeSession.sessionId)
 			return
 		}
 
@@ -2267,6 +2685,8 @@ export class Controller {
 		}
 		this.chatModes.hold(restored.sessionId, sourceModeState)
 		this.chatModes.persist(restored.sessionId)
+		this.chatProfiles.hold(restored.sessionId, sourceProfiles)
+		this.chatProfiles.persist(restored.sessionId)
 
 		this.turnStateTracker.set("idle")
 		this.messageTranslatorState.clearTurnOutcome()
@@ -2705,8 +3125,8 @@ export class Controller {
 		await open(taskDirPath)
 	}
 
-	async deleteTaskFromState(id: string): Promise<HistoryItem[]> {
-		return this.taskHistory.deleteTaskFromState(id)
+	async deleteTaskFromState(id: string): Promise<void> {
+		await this.taskHistory.deleteTaskFromState(id)
 	}
 
 	/**
@@ -2801,8 +3221,8 @@ export class Controller {
 		})
 	}
 
-	async updateTaskHistory(item: HistoryItem): Promise<HistoryItem[]> {
-		return this.taskHistory.updateTaskHistory(item)
+	async updateTaskHistory(item: HistoryItem): Promise<void> {
+		await this.taskHistory.updateTaskHistory(item)
 	}
 
 	/**
@@ -2986,6 +3406,20 @@ export class Controller {
 		if (sessionId && this.task?.taskId === sessionId) {
 			this.turnStateTracker.set(phase, anchorTs)
 		}
+		this.tellTurnPhaseListener(phase, anchorTs, sessionId)
+	}
+
+	/**
+	 * Cline Cubed: every phase a chat is given is told to the turn phase listener ("Notify me"). Called
+	 * by `setPhaseForSession` and by the session event coordinator's own writer, which sets the end of
+	 * every turn (completed, awaiting_followup, error) and writes the chat's tracker directly.
+	 */
+	private tellTurnPhaseListener(phase: TurnPhase, anchorTs?: number, sessionId?: string): void {
+		try {
+			this.turnPhaseListener?.(sessionId, phase, anchorTs)
+		} catch (error) {
+			Logger.error("[SdkController] The turn phase listener failed:", error)
+		}
 	}
 
 	/**
@@ -2998,6 +3432,7 @@ export class Controller {
 		this.taskProxies.set(newSessionId, task)
 		this.chatOpenedListener?.(newSessionId)
 		this.chatModes.rename(previousSessionId, newSessionId)
+		this.chatProfiles.rename(previousSessionId, newSessionId)
 		const surfaceId = chatSurfaceForSession(previousSessionId)
 		if (surfaceId) {
 			bindChatSurfaceToSession(surfaceId, newSessionId)
@@ -3040,6 +3475,8 @@ export class Controller {
 			if (modeChatId) {
 				state.mode = (await this.chatModes.load(modeChatId)).mode
 				state.autoApprovalSettings = this.chatModes.autoApprovalFor(modeChatId)
+				// Cline Cubed: this chat's own profile for its mode; with none, it follows the default.
+				state.chatProfile = await this.chatProfileView(modeChatId, state.mode)
 			}
 			const sdkTaskHistory = (await this.taskHistory.listHistory({ limit: 100, hydrate: false }))
 				.map(sessionHistoryRecordToHistoryItem)

@@ -190,13 +190,46 @@ export function getMatchingSlashCommands(
 	)
 	const mcpPromptCommands = getMcpPromptCommands(mcpServers)
 	const allCommands = [...DEFAULT_SLASH_COMMANDS, ...workflowCommands, ...mcpPromptCommands]
+	const typed = query.toLowerCase()
+	const matches = typed ? allCommands.filter((cmd) => cmd.name.toLowerCase().startsWith(typed)) : allCommands
+	return orderSlashCommands(matches, typed)
+}
 
-	if (!query) {
-		return allCommands
+/** The menu's sections, in the order they are drawn when no exact match moves one to the top. */
+const SLASH_SECTIONS = ["default", "custom", "mcp"] as const
+
+/** The menu section a command is drawn under: built-in commands, workflows, or MCP prompts. */
+export function slashCommandSection(cmd: SlashCommand): (typeof SLASH_SECTIONS)[number] {
+	return cmd.section === "custom" || cmd.section === "mcp" ? cmd.section : "default"
+}
+
+/**
+ * The menu's order. Within each section: a command whose name is exactly what was typed first, then the
+ * shortest name, ties alphabetical; with nothing typed, alphabetical. The section holding the exact match is
+ * moved to the top, so the exact match is always the first row and the one highlighted. The menu draws its
+ * sections in the order returned here, so the row at each position is the command Enter runs there.
+ */
+function orderSlashCommands(commands: SlashCommand[], typed: string): SlashCommand[] {
+	const isExact = (cmd: SlashCommand) => typed !== "" && cmd.name.toLowerCase() === typed
+	const compare = (a: SlashCommand, b: SlashCommand) => {
+		if (typed) {
+			if (isExact(a) !== isExact(b)) {
+				return isExact(a) ? -1 : 1
+			}
+			if (a.name.length !== b.name.length) {
+				return a.name.length - b.name.length
+			}
+		}
+		const nameA = a.name.toLowerCase()
+		const nameB = b.name.toLowerCase()
+		return nameA < nameB ? -1 : nameA > nameB ? 1 : 0
 	}
-
-	// filter commands that start with the query (case insensitive)
-	return allCommands.filter((cmd) => cmd.name.toLowerCase().startsWith(query.toLowerCase()))
+	const groups = SLASH_SECTIONS.map((section) => commands.filter((cmd) => slashCommandSection(cmd) === section).sort(compare))
+	const exactGroup = groups.findIndex((group) => group.some(isExact))
+	if (exactGroup > 0) {
+		groups.unshift(...groups.splice(exactGroup, 1))
+	}
+	return groups.flat()
 }
 
 /**

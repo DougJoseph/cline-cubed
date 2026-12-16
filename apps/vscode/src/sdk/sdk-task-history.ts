@@ -13,6 +13,7 @@ import type { McpHub } from "@/services/mcp/McpHub"
 import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import { Logger } from "@/shared/services/Logger"
 import { CHAT_MODE_KEY, chatModeRecordValue, readChatModeRecord } from "./chat-mode-record"
+import { CHAT_PROFILES_KEY, type ChatProfileNames, chatProfilesRecordValue, readChatProfilesRecord } from "./chat-profile-record"
 import { appendStoredConsentSuggestion } from "./consent-suggestion"
 import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages, taskDirPath } from "./legacy-state-reader"
 import {
@@ -767,6 +768,44 @@ export class SdkTaskHistory {
 		})
 	}
 
+	/**
+	 * Cline Cubed: the chat's own Plan and Act profile names as stored in its record
+	 * (`chat-profile-record.ts`), or undefined when the chat has none or is not stored.
+	 */
+	async readChatProfiles(sessionId: string): Promise<ChatProfileNames | undefined> {
+		const record = await this.getSdkRecord(sessionId)
+		return readChatProfilesRecord(record?.metadata?.[CHAT_PROFILES_KEY])
+	}
+
+	/**
+	 * Cline Cubed: keeps the chat's own profile names in its stored record. Not use of the chat, so
+	 * the chat's date is kept; a write that does not land is tried again a few times and then reported.
+	 */
+	async rememberChatProfiles(sessionId: string, names: ChatProfileNames): Promise<void> {
+		await this.withHistoryHost(async (host) => {
+			for (let attempt = 0; attempt < RENAME_WRITE_ATTEMPTS; attempt++) {
+				const existing = await host.get(sessionId)
+				if (!existing) {
+					// UNGATED: a profile was to be kept for a chat that is not stored (yet).
+					Logger.warn(`[SdkTaskHistory] Cannot keep a chat's profiles, session not found: ${sessionId}`)
+					return
+				}
+				const result = await host.update(sessionId, {
+					metadata: { [CHAT_PROFILES_KEY]: chatProfilesRecordValue(names) },
+					preserveUpdatedAt: true,
+				})
+				if (result.updated) {
+					return
+				}
+				await new Promise((resolve) => setTimeout(resolve, RENAME_WRITE_RETRY_DELAY_MS))
+			}
+			// UNGATED: the chat will follow the default after a reload instead of its own profile.
+			Logger.warn(
+				`[SdkTaskHistory] The profiles of ${sessionId} were not kept after ${RENAME_WRITE_ATTEMPTS} attempts — they will not survive a reload`,
+			)
+		})
+	}
+
 	async setTaskTitle(sessionId: string, title: string): Promise<void> {
 		const trimmed = title.trim()
 		await this.withHistoryHost(async (host) => {
@@ -876,9 +915,11 @@ export class SdkTaskHistory {
 		return legacyItem ? { ...legacyItem, isLegacy: true } : undefined
 	}
 
-	async deleteTaskFromState(id: string): Promise<HistoryItem[]> {
+	// Returns nothing. Stock Cline read the whole history here and returned it, and no caller used
+	// it; that read fills in every chat, and with hundreds of chats it ran the extension out of open
+	// files. The chats list refreshes from the state post that follows a delete.
+	async deleteTaskFromState(id: string): Promise<void> {
 		await this.deleteSession(id)
-		return (await this.listHistory()).map(sessionHistoryRecordToHistoryItem)
 	}
 
 	async deleteAllTaskHistory(options: { preserveFavorites?: boolean } = {}): Promise<number> {
@@ -907,9 +948,10 @@ export class SdkTaskHistory {
 		return deletedCount
 	}
 
-	async updateTaskHistory(item: HistoryItem, notUse = false): Promise<HistoryItem[]> {
+	// Returns nothing, for the same reason as `deleteTaskFromState`: no caller used the whole
+	// history it read and returned.
+	async updateTaskHistory(item: HistoryItem, notUse = false): Promise<void> {
 		await this.updateTaskHistoryItem(item, notUse)
-		return (await this.listHistory()).map(sessionHistoryRecordToHistoryItem)
 	}
 
 	async updateTaskUsage(taskId: string | undefined, usage: TaskUsage): Promise<void> {

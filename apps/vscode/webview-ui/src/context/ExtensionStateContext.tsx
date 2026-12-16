@@ -465,6 +465,7 @@ export const ExtensionStateContextProvider: React.FC<{
 			activeTaskId: undefined,
 			activeTaskTitle: undefined,
 			turnState: undefined,
+			chatProfile: undefined,
 		}))
 	}, [setSurfaceBoundTaskId, setState])
 	const getLatestActiveTaskId = useCallback(() => latestActiveTaskIdRef.current, [])

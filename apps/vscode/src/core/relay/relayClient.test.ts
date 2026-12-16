@@ -1,8 +1,11 @@
+import { createDecipheriv, createECDH, createHash, type ECDH, hkdfSync, randomBytes } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { makeVapidKeys } from "../notifications/webPush"
 import { chatDisplayCodeFor, RELAY_PROTOCOL } from "./relayBundle"
 import {
+	CLOSED_PAGE_BASE_NOTICE,
 	compareDisplayLabels,
 	displayLabel,
 	newerBaseNotice,
@@ -18,6 +21,8 @@ import {
 } from "./relayClient"
 
 const VERSION = "4.1.28"
+/** What a current installed base lists beyond the rest: the abilities notices to a closed page need. */
+const CURRENT = ["asset-types-by-name", "labelled-headers"]
 const KEY = "0".repeat(64)
 // What a relay that can report its server answers on the `server` route.
 const SERVER_DETAILS: RelayServerDetails = {
@@ -80,6 +85,10 @@ const startStubRelay = (
 		failDisplay?: boolean
 		/** Reading the chats store answers 500. */
 		failChatsRead?: boolean
+		/** Adding to the notices list answers 500. */
+		failNotices?: boolean
+		/** The chat page the relay's address serves; none when undefined. */
+		chatPage?: string
 	} = {},
 ) => {
 	// How many times the relay's self-check was asked for.
@@ -88,7 +97,15 @@ const startStubRelay = (
 	const serverReads = { count: 0 }
 	const healthReads = { count: 0 }
 	// The response headers the relay keeps for its page, and every set of them it was sent.
-	const pageHeaders: { stored: Record<string, string>; sent: Array<Record<string, string>> } = { stored: {}, sent: [] }
+	const pageHeaders: {
+		stored: Record<string, string>
+		sent: Array<Record<string, string>>
+		labels: Array<string | undefined>
+	} = {
+		stored: {},
+		sent: [],
+		labels: [],
+	}
 	// The key in force on the relay, and a new one made but not yet confirmed.
 	const keys = { current: KEY, next: "" }
 	const devicesRemovedAll = { count: 0 }
@@ -98,6 +115,10 @@ const startStubRelay = (
 		sent: [],
 	}
 	const stores = new Map<string, Map<string, { value: unknown; at: number }>>()
+	// The events added to each stream, by `store/stream`, in the order they arrived.
+	const streams = new Map<string, unknown[]>()
+	// The assets the relay keeps, by name: the type the URL named (or none) and the body as sent.
+	const assets = new Map<string, { type: string; body: string }>()
 	// Devices as the relay lists them.
 	const devices: Array<{ id: string; name: string; createdAt: number; lastUsedAt: number }> = []
 	// The chat display code the extension sent, as the relay keeps it.
@@ -171,6 +192,12 @@ const startStubRelay = (
 			})
 			return
 		}
+		// The chat page, as a browser loads it, with no credential.
+		if (request.method === "GET" && route === "" && overrides.chatPage !== undefined) {
+			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			response.end(overrides.chatPage)
+			return
+		}
 		if (!authorized) {
 			json(response, 401, { error: "invalid_relay_key" })
 			return
@@ -208,10 +235,38 @@ const startStubRelay = (
 			const url = new URL(request.url ?? "/", "http://127.0.0.1")
 			if (url.searchParams.has("remove")) {
 				records.delete(storeRoute[2] ?? "")
+			} else if (storeRoute[1] === "notices") {
+				// A stream: its events are added in order.
+				if (overrides.failNotices) {
+					json(response, 500, { error: "relay_save_failed" })
+					return
+				}
+				const body = (await readJson(request)) as { events?: unknown[] }
+				const key = `${storeRoute[1]}/${storeRoute[2] ?? ""}`
+				streams.set(key, [...(streams.get(key) ?? []), ...(body.events ?? [])])
 			} else {
 				const body = (await readJson(request)) as { value: unknown }
 				records.set(storeRoute[2] ?? "", { value: body.value, at: Math.floor(Date.now() / 1000) })
 			}
+			json(response, 200, { ok: true })
+			return
+		}
+		if (request.method === "GET" && route === "assets") {
+			json(response, 200, {
+				assets: [...assets].map(([name, asset]) => ({
+					name,
+					sha256: createHash("sha256").update(asset.body, "utf8").digest("hex"),
+				})),
+			})
+			return
+		}
+		const assetRoute = /^asset\/([a-z0-9][a-z0-9._-]*)$/.exec(route)
+		if (request.method === "POST" && assetRoute) {
+			const chunks: Buffer[] = []
+			for await (const chunk of request) {
+				chunks.push(chunk as Buffer)
+			}
+			assets.set(assetRoute[1], { type: url.searchParams.get("type") ?? "", body: Buffer.concat(chunks).toString("utf8") })
 			json(response, 200, { ok: true })
 			return
 		}
@@ -234,9 +289,10 @@ const startStubRelay = (
 		}
 		if (route === "headers") {
 			if (request.method === "POST") {
-				const body = (await readJson(request)) as { headers: Record<string, string> }
+				const body = (await readJson(request)) as { headers: Record<string, string>; label?: string }
 				pageHeaders.stored = body.headers
 				pageHeaders.sent.push(body.headers)
+				pageHeaders.labels.push(body.label)
 			}
 			json(response, 200, { headers: pageHeaders.stored })
 			return
@@ -329,6 +385,8 @@ const startStubRelay = (
 		pageHeaders: typeof pageHeaders
 		table: typeof table
 		stores: typeof stores
+		streams: typeof streams
+		assets: typeof assets
 		devices: typeof devices
 		/** What the relay's self-check answers from now on. */
 		setCheck: (check: RelaySelfCheck) => void
@@ -354,6 +412,8 @@ const startStubRelay = (
 				pageHeaders,
 				table,
 				stores,
+				streams,
+				assets,
 				devices,
 				setCheck: (check) => {
 					overrides.check = check
@@ -480,7 +540,7 @@ describe("RelayLink", () => {
 	})
 
 	it("sends a current relay this version's chat display code when its copy is older", async () => {
-		relay = await startStubRelay({ version: "4.1.20", protocol: 1, displayVersion: "4.1.20", abilities: [] })
+		relay = await startStubRelay({ version: "4.1.20", protocol: 1, displayVersion: "4.1.20", abilities: CURRENT })
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
 		const status = await link.start()
 		expect(status.state).toBe("connected")
@@ -520,7 +580,7 @@ describe("RelayLink", () => {
 	it("sends nothing to a relay already holding this version's chat display code", async () => {
 		relay = await startStubRelay({
 			protocol: 1,
-			abilities: [],
+			abilities: CURRENT,
 			displayVersion: displayLabel(VERSION, chatDisplayCodeFor(VERSION)),
 		})
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
@@ -578,7 +638,7 @@ describe("RelayLink", () => {
 	})
 
 	it("with automatic updates off, says nothing about other code under the same version number", async () => {
-		relay = await startStubRelay({ protocol: 1, abilities: [], displayVersion: `${VERSION}+00000000` })
+		relay = await startStubRelay({ protocol: 1, abilities: CURRENT, displayVersion: `${VERSION}+00000000` })
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, autoUpdate: false, pollIntervalMs: 50 })
 		const status = await link.start()
 		expect(relay.displays).toHaveLength(0)
@@ -590,7 +650,7 @@ describe("RelayLink", () => {
 		const BUILT = 1_796_524_236
 		const ours = displayLabel(VERSION, chatDisplayCodeFor(VERSION), BUILT)
 		const connect = async (held: string) => {
-			const stub = await startStubRelay({ protocol: 1, abilities: [], displayVersion: held })
+			const stub = await startStubRelay({ protocol: 1, abilities: CURRENT, displayVersion: held })
 			relay = stub
 			const link = new RelayLink({
 				url: stub.url,
@@ -643,6 +703,138 @@ describe("RelayLink", () => {
 			expect(status.notice).toBe(
 				`The relay's chat display code is from a newer build of Cline Cubed v${VERSION} than this one, so it is left in place. Install that build on this computer to match.`,
 			)
+		})
+
+		describe("the chat page's policy", () => {
+			const page = '<html><div id="pair-view"></div><script>var page = 1;</script></html>'
+			const policiesSent = async (held: string) => {
+				const stub = await startStubRelay({ protocol: 1, abilities: ["headers"], displayVersion: held, chatPage: page })
+				relay = stub
+				const link = new RelayLink({
+					url: stub.url,
+					key: KEY,
+					extensionVersion: VERSION,
+					buildTime: BUILT,
+					pollIntervalMs: 50,
+				})
+				await link.start()
+				link.stop()
+				return stub.pageHeaders.sent.map((headers) => headers["Content-Security-Policy"]).filter(Boolean)
+			}
+
+			it("is sent by a build whose chat display code the relay holds or takes", async () => {
+				for (const held of [ours, "4.1.27+aaaaaaaa+zzzzzz"]) {
+					const sent = await policiesSent(held)
+					expect(sent.length, held).toBeGreaterThan(0)
+					expect(sent[0]?.split("; "), held).toContain("worker-src 'self'")
+					await relay?.close()
+					relay = null
+				}
+			})
+
+			it("is sent with this build's label, with the page's other headers too, only to a relay that keeps it", async () => {
+				const labelsSent = async (abilities: string[]) => {
+					const stub = await startStubRelay({ protocol: 1, abilities, displayVersion: ours, chatPage: page })
+					relay = stub
+					const link = new RelayLink({
+						url: stub.url,
+						key: KEY,
+						extensionVersion: VERSION,
+						buildTime: BUILT,
+						pollIntervalMs: 50,
+					})
+					await link.start()
+					link.stop()
+					const sent = stub.pageHeaders.sent.map((headers, index) => ({
+						names: Object.keys(headers),
+						label: stub.pageHeaders.labels[index],
+					}))
+					await stub.close()
+					relay = null
+					return sent
+				}
+				const keeps = await labelsSent(["headers", "labelled-headers"])
+				// Both senders: the Cache-Control header and the policy.
+				expect(keeps.some((write) => write.names.includes("Cache-Control"))).toBe(true)
+				expect(keeps.some((write) => write.names.includes("Content-Security-Policy"))).toBe(true)
+				expect(keeps.map((write) => write.label)).toEqual(keeps.map(() => ours))
+				const before = await labelsSent(["headers"])
+				expect(before.length).toBeGreaterThan(0)
+				expect(before.map((write) => write.label)).toEqual(before.map(() => undefined))
+			})
+
+			describe("once a minute, after connecting", () => {
+				type Pass = { deviceKeysAt: { watch: number; codes: number; logs: number }; runDeviceKeyPasses(): Promise<void> }
+				/** Runs the once-a-minute pass now, without the device watch and code passes. */
+				const minutePass = async (link: RelayLink) => {
+					const pass = link as unknown as Pass
+					pass.deviceKeysAt = { watch: Date.now(), codes: Date.now(), logs: 0 }
+					await pass.runDeviceKeyPasses()
+				}
+				const keyAbilities = ["devices", "stores", "assets", "headers"]
+
+				it("stops sending its policy once a newer build's code has arrived since it connected", async () => {
+					const stub = await startStubRelay({
+						protocol: 1,
+						abilities: keyAbilities,
+						displayVersion: ours,
+						chatPage: page,
+					})
+					relay = stub
+					const link = new RelayLink({
+						url: stub.url,
+						key: KEY,
+						extensionVersion: VERSION,
+						buildTime: BUILT,
+						pollIntervalMs: 60_000,
+					})
+					await link.start()
+					// A newer build's code and its own policy arrive after this link connected.
+					stub.displays.push({ version: `${VERSION}+aaaaaaaa+${(BUILT + 60).toString(36)}`, html: page })
+					stub.pageHeaders.stored = {
+						"Content-Security-Policy": "default-src 'none'; upgrade-insecure-requests",
+						"Cache-Control": "no-store",
+					}
+					stub.pageHeaders.sent.length = 0
+					await minutePass(link)
+					link.stop()
+					expect(stub.pageHeaders.sent).toEqual([])
+					expect(stub.pageHeaders.stored["Content-Security-Policy"]).toBe(
+						"default-src 'none'; upgrade-insecure-requests",
+					)
+				})
+
+				it("uses an ability the relay reports after it connected, as after an upload", async () => {
+					const stub = await startStubRelay({
+						protocol: 1,
+						abilities: keyAbilities,
+						displayVersion: ours,
+						chatPage: page,
+					})
+					relay = stub
+					const link = new RelayLink({
+						url: stub.url,
+						key: KEY,
+						extensionVersion: VERSION,
+						buildTime: BUILT,
+						pollIntervalMs: 60_000,
+					})
+					await link.start()
+					expect(link.can("labelled-headers")).toBe(false)
+					stub.replaceBase(VERSION, [...keyAbilities, "labelled-headers"])
+					await minutePass(link)
+					link.stop()
+					expect(link.can("labelled-headers")).toBe(true)
+				})
+			})
+
+			it("is left alone by an older build while the relay holds a newer build's code", async () => {
+				for (const held of ["4.1.100+aaaaaaaa+1", `${VERSION}+aaaaaaaa+${(BUILT + 60).toString(36)}`]) {
+					expect(await policiesSent(held), held).toEqual([])
+					await relay?.close()
+					relay = null
+				}
+			})
 		})
 
 		it("leaves newer code in place with automatic updates off too", async () => {
@@ -710,7 +902,7 @@ describe("RelayLink", () => {
 		const status = await link.start()
 		expect(status.noticeKind).toBe("newer-base")
 		expect(link.can("key")).toBe(false)
-		relay.replaceBase("4.1.33", ["devices", "key", "headers", "page"])
+		relay.replaceBase("4.1.33", ["devices", "key", "headers", "page", ...CURRENT])
 		await waitFor(() => link.currentStatus().noticeKind === "")
 		expect(link.currentStatus().noticeKind).toBe("")
 		expect(link.currentStatus().installedVersion).toBe("4.1.33")
@@ -719,8 +911,34 @@ describe("RelayLink", () => {
 		link.stop()
 	})
 
+	it("asks a relay without what notices to a closed page need for a new installed base, and takes in the upload at once", async () => {
+		relay = await startStubRelay({ protocol: 1, abilities: ["devices", "stores", "assets", "headers", "page"] })
+		const link = new RelayLink({
+			url: relay.url,
+			key: KEY,
+			extensionVersion: VERSION,
+			pollIntervalMs: 50,
+			healthRereadMs: 100,
+		})
+		await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+		const status = await link.start()
+		expect(status.noticeKind).toBe("newer-base")
+		expect(status.notice).toBe(CLOSED_PAGE_BASE_NOTICE)
+		expect(link.can("labelled-headers")).toBe(false)
+		relay.replaceBase("4.1.39", ["devices", "stores", "assets", "headers", "page", ...CURRENT])
+		await waitFor(() => link.currentStatus().noticeKind === "")
+		expect(link.currentStatus().notice).toBe("")
+		expect(link.can("labelled-headers")).toBe(true)
+		expect(link.can("asset-types-by-name")).toBe(true)
+		link.stop()
+	})
+
+	it("no longer promises the 4.1.32 relay its next index.php is the last", () => {
+		expect(newerBaseNotice("4.1.32")).not.toContain("last index.php")
+	})
+
 	it("reads health again only while a notice asks for a new installed base", async () => {
-		relay = await startStubRelay({ protocol: 1, abilities: ["page"] })
+		relay = await startStubRelay({ protocol: 1, abilities: ["page", ...CURRENT] })
 		const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 30, healthRereadMs: 1 })
 		await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
 		await link.start()
@@ -833,6 +1051,44 @@ describe("RelayLink", () => {
 		expect(open.taken).toEqual([])
 		expect(open.until).toBeGreaterThanOrEqual(before + 600_000)
 		link.stop()
+	})
+
+	it("leaves an asset's type out of the upload URL only on a relay that takes it from the name", async () => {
+		const uploads = async (abilities: string[]) => {
+			relay = await startStubRelay({ protocol: 1, abilities })
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.start()
+			const sent: string[] = []
+			const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				sent.push(decodeURIComponent(String(input)))
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				})
+			})
+			const adapter = (
+				link as unknown as { deviceKeyRelay(): { writeAsset(n: string, t: string, b: string): Promise<void> } }
+			).deviceKeyRelay()
+			await adapter.writeAsset("sw.js", "text/javascript", "self.x = 1")
+			await adapter.writeAsset("pair-1.json", "application/json", "{}")
+			// A type its ending does not give is still named.
+			await adapter.writeAsset("data.js", "application/json", "{}")
+			fetchSpy.mockRestore()
+			link.stop()
+			await relay.close()
+			relay = null
+			return sent
+		}
+
+		const byName = await uploads(["assets", "asset-types-by-name"])
+		expect(byName[0]).toMatch(/route=asset\/sw\.js$/)
+		expect(byName[1]).toMatch(/route=asset\/pair-1\.json$/)
+		expect(byName[2]).toMatch(/route=asset\/data\.js&type=application\/json$/)
+		expect(byName.some((url) => url.includes("javascript"))).toBe(false)
+
+		const older = await uploads(["assets"])
+		expect(older[0]).toMatch(/route=asset\/sw\.js&type=text\/javascript$/)
+		expect(older[1]).toMatch(/route=asset\/pair-1\.json&type=application\/json$/)
 	})
 
 	it("records no pair code on a relay that cannot hold device keys", async () => {
@@ -996,6 +1252,302 @@ describe("RelayLink", () => {
 		await waitFor(() => record() === undefined)
 		expect(relay.stores.get("chats")?.has("chat-0001")).toBe(false)
 		link.stop()
+	})
+
+	describe("notices to a phone with its page closed", () => {
+		const pushKeys = makeVapidKeys()
+		/** A browser's subscription: its key pair and auth secret, kept to read what was pushed to it. */
+		const subscriber = (endpoint: string) => {
+			const ecdh = createECDH("prime256v1")
+			ecdh.generateKeys()
+			const auth = randomBytes(16)
+			return {
+				ecdh,
+				auth,
+				record: {
+					endpoint,
+					keys: { p256dh: ecdh.getPublicKey().toString("base64url"), auth: auth.toString("base64url") },
+				},
+			}
+		}
+		/** Reads a pushed body as the browser would (RFC 8291). */
+		const decrypt = (body: Buffer, ecdh: ECDH, auth: Buffer) => {
+			const salt = body.subarray(0, 16)
+			const idLength = body[20]
+			const asPublic = body.subarray(21, 21 + idLength)
+			const sealed = body.subarray(21 + idLength)
+			const keyInfo = Buffer.concat([Buffer.from("WebPush: info\0"), ecdh.getPublicKey(), asPublic])
+			const ikm = Buffer.from(hkdfSync("sha256", ecdh.computeSecret(asPublic), auth, keyInfo, 32))
+			const cek = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16))
+			const nonce = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12))
+			const decipher = createDecipheriv("aes-128-gcm", cek, nonce)
+			decipher.setAuthTag(sealed.subarray(sealed.length - 16))
+			const plain = Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()])
+			return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString("utf8"))
+		}
+		/** Answers each push service request with `status` and keeps what was posted, passing every other request on. */
+		const pushService = (status: (endpoint: string) => number) => {
+			const realFetch = globalThis.fetch.bind(globalThis)
+			const posted: Array<{ endpoint: string; body: Buffer; headers: Record<string, string> }> = []
+			const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const endpoint = String(input)
+				if (!endpoint.startsWith("https://push.test/")) {
+					return realFetch(input as string, init)
+				}
+				posted.push({
+					endpoint,
+					body: Buffer.from(init?.body as Uint8Array),
+					headers: init?.headers as Record<string, string>,
+				})
+				return new Response(null, { status: status(endpoint) })
+			})
+			return { posted, restore: () => spy.mockRestore() }
+		}
+		const connect = async (options: { keys?: boolean } = {}) => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 60_000,
+				pushKeys: () => (options.keys === false ? undefined : pushKeys),
+			})
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			return link
+		}
+		const now = () => Math.floor(Date.now() / 1000)
+
+		it("pushes only to devices whose page is closed, the event, the chat's name and its id and nothing else", async () => {
+			const link = await connect()
+			const open = subscriber("https://push.test/open")
+			const stale = subscriber("https://push.test/stale")
+			const never = subscriber("https://push.test/never")
+			relay?.stores.set(
+				"push",
+				new Map([
+					["dev-open", { value: open.record, at: now() }],
+					["dev-stale", { value: stale.record, at: now() }],
+					["dev-never", { value: never.record, at: now() }],
+				]),
+			)
+			relay?.stores.set(
+				"presence",
+				new Map([
+					["dev-open", { value: {}, at: now() - 30 }],
+					["dev-stale", { value: {}, at: now() - 300 }],
+					// A device with a closed page and no subscription gets nothing.
+					["dev-nosub", { value: {}, at: now() - 300 }],
+				]),
+			)
+			const service = pushService(() => 201)
+			try {
+				expect(await link.postNotice("chat-0001", "Fix the relay retry", "approval")).toBe(true)
+			} finally {
+				service.restore()
+				link.stop()
+			}
+			expect(service.posted.map((push) => push.endpoint).sort()).toEqual([
+				"https://push.test/never",
+				"https://push.test/stale",
+			])
+			// Each notice is its own notification: its tag is the chat and when the notice was written, the
+			// same in every push for it, so a later notice for the chat alerts instead of replacing this one.
+			const tags = new Set<string>()
+			for (const push of service.posted) {
+				const who = push.endpoint.endsWith("stale") ? stale : never
+				const payload = decrypt(push.body, who.ecdh, who.auth) as { tag: string }
+				expect(payload).toEqual({
+					body: "Approval needed: Fix the relay retry",
+					chat: "chat-0001",
+					tag: expect.stringMatching(/^chat-0001:\d{13}$/),
+				})
+				tags.add(payload.tag)
+				expect(push.headers["Content-Encoding"]).toBe("aes128gcm")
+				expect(push.headers.Authorization).toMatch(new RegExp(`^vapid t=.+, k=${pushKeys.publicKey}$`))
+			}
+			expect(tags.size).toBe(1)
+		})
+
+		it("pushes at once to a device whose page marked itself hidden, and not to one still on screen", async () => {
+			const link = await connect()
+			const away = subscriber("https://push.test/away")
+			const showing = subscriber("https://push.test/showing")
+			relay?.stores.set(
+				"push",
+				new Map([
+					["dev-away", { value: away.record, at: now() }],
+					["dev-showing", { value: showing.record, at: now() }],
+				]),
+			)
+			// Both written seconds ago: one as the page left the screen, one by a page still showing.
+			relay?.stores.set(
+				"presence",
+				new Map([
+					["dev-away", { value: { hidden: true }, at: now() - 5 }],
+					["dev-showing", { value: {}, at: now() - 5 }],
+				]),
+			)
+			const service = pushService(() => 201)
+			try {
+				await link.postNotice("chat-0001", "My chat", "approval")
+			} finally {
+				service.restore()
+				link.stop()
+			}
+			expect(service.posted.map((push) => push.endpoint)).toEqual(["https://push.test/away"])
+		})
+
+		it("removes a subscription the push service no longer has, and keeps one it took", async () => {
+			const link = await connect()
+			relay?.stores.set(
+				"push",
+				new Map([
+					["dev-gone", { value: subscriber("https://push.test/gone").record, at: now() }],
+					["dev-kept", { value: subscriber("https://push.test/kept").record, at: now() }],
+				]),
+			)
+			const service = pushService((endpoint) => (endpoint.endsWith("gone") ? 410 : 201))
+			try {
+				await link.postNotice("chat-0001", "My chat", "finished")
+			} finally {
+				service.restore()
+				link.stop()
+			}
+			expect([...(relay?.stores.get("push")?.keys() ?? [])]).toEqual(["dev-kept"])
+		})
+
+		it("removes a device's subscription with the device", async () => {
+			const link = await connect()
+			relay?.stores.set("push", new Map([["dev-1", { value: subscriber("https://push.test/one").record, at: now() }]]))
+			await link.removeDevice("dev-1")
+			link.stop()
+			expect(relay?.stores.get("push")?.has("dev-1")).toBe(false)
+		})
+
+		it("pushes nothing without a key pair", async () => {
+			const link = await connect({ keys: false })
+			relay?.stores.set("push", new Map([["dev-1", { value: subscriber("https://push.test/one").record, at: now() }]]))
+			const service = pushService(() => 201)
+			try {
+				expect(await link.postNotice("chat-0001", "My chat", "finished")).toBe(true)
+			} finally {
+				service.restore()
+				link.stop()
+			}
+			expect(service.posted).toEqual([])
+		})
+
+		it("keeps the worker, the manifest and the public key on a relay that takes types by name, sending only what differs", async () => {
+			const abilities = ["table", "stores", "assets", "asset-types-by-name"]
+			relay = await startStubRelay({ protocol: 1, abilities, displayVersion: VERSION })
+			const first = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 60_000,
+				pushKeys: () => pushKeys,
+			})
+			await first.start()
+			first.stop()
+			expect([...relay.assets.keys()].sort()).toEqual(["manifest.webmanifest", "push.json", "sw.js"])
+			// Sent by name: no type in the URL, so no "javascript" in it.
+			expect([...relay.assets.values()].map((asset) => asset.type)).toEqual(["", "", ""])
+			expect(JSON.parse(relay.assets.get("push.json")?.body ?? "{}")).toEqual({ publicKey: pushKeys.publicKey })
+			expect(relay.assets.get("sw.js")?.body).toContain('addEventListener("push"')
+			// Unchanged on the next connect: nothing is sent again.
+			relay.assets.set("sw.js", { type: "sentinel", body: relay.assets.get("sw.js")?.body ?? "" })
+			const second = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 60_000,
+				pushKeys: () => pushKeys,
+			})
+			await second.start()
+			second.stop()
+			expect(relay.assets.get("sw.js")?.type).toBe("sentinel")
+		})
+
+		it("leaves the push assets alone while the relay holds a newer build's chat display code", async () => {
+			relay = await startStubRelay({
+				protocol: 1,
+				abilities: ["table", "stores", "assets", "asset-types-by-name"],
+				displayVersion: "4.1.100+aaaaaaaa+1",
+			})
+			const link = new RelayLink({
+				url: relay.url,
+				key: KEY,
+				extensionVersion: VERSION,
+				pollIntervalMs: 60_000,
+				pushKeys: () => pushKeys,
+			})
+			await link.start()
+			link.stop()
+			expect(relay.assets.size).toBe(0)
+		})
+	})
+
+	describe("the notices list", () => {
+		it("adds one notice for a shared chat this window holds: the chat's id, its name and the event, nothing of its content", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			for (const event of ["approval", "question", "finished", "error", "commandRunning"]) {
+				expect(await link.postNotice("chat-0001", "Fix the relay retry", event)).toBe(true)
+			}
+			const added = (relay.streams.get("notices/all") ?? []) as Array<Record<string, unknown>>
+			expect(added.map((notice) => notice.event)).toEqual(["approval", "question", "finished", "error", "commandRunning"])
+			for (const notice of added) {
+				expect(Object.keys(notice).sort()).toEqual(["chat", "event", "name", "sentAt"])
+				expect(notice.chat).toBe("chat-0001")
+				expect(notice.name).toBe("Fix the relay retry")
+				expect(typeof notice.sentAt).toBe("number")
+			}
+			link.stop()
+		})
+
+		it("adds none for a chat that is not shared, nor on a relay without a table", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"] })
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await link.start()
+			expect(await link.postNotice("not-shared", "Other", "finished")).toBe(false)
+			expect(relay.streams.get("notices/all")).toBeUndefined()
+			link.stop()
+			await relay.close()
+
+			relay = await startStubRelay({ protocol: 1 })
+			const bare = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await bare.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			await bare.start()
+			expect(await bare.postNotice("chat-0001", "My chat", "finished")).toBe(false)
+			expect(relay.streams.get("notices/all")).toBeUndefined()
+			bare.stop()
+		})
+
+		it("logs a notice the relay refuses, and stays connected", async () => {
+			relay = await startStubRelay({ protocol: 1, abilities: ["table", "stores"], failNotices: true })
+			const { Logger } = await import("@/shared/services/Logger")
+			const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {})
+			const link = new RelayLink({ url: relay.url, key: KEY, extensionVersion: VERSION, pollIntervalMs: 50 })
+			await link.setSharedChats([{ id: "chat-0001", name: "My chat" }])
+			const status = await link.start()
+			try {
+				expect(await link.postNotice("chat-0001", "My chat", "error")).toBe(false)
+				expect(
+					warn.mock.calls.some((call) => String(call[0]).includes("could not add a notice for chat chat-0001 (error)")),
+				).toBe(true)
+				expect(status.state).toBe("connected")
+				expect(await link.post("chat-0001", [{ kind: "messages", payload: { messages: [] }, sentAt: Date.now() }])).toBe(
+					true,
+				)
+			} finally {
+				warn.mockRestore()
+				link.stop()
+			}
+		})
 	})
 
 	it("puts the computer's name and icon kind in each shared chat's record", async () => {
@@ -1424,6 +1976,8 @@ describe("RelayLink", () => {
 			presence: { shape: "records", read: "key", write: "owner", seconds: 600, max: 1000 },
 			windows: { shape: "records", read: "right:read", write: "key", seconds: 180, max: 1000 },
 			requests: { shape: "records", read: "key", write: "right:send", seconds: 120, max: 50 },
+			notices: { shape: "stream", read: "right:read", write: "key", seconds: 3600, max: 200 },
+			push: { shape: "records", read: "key", write: "owner", seconds: 31536000, max: 1000 },
 			keys: { shape: "records", read: "key", write: "owner", seconds: 31536000, max: 1000 },
 			proofs: { shape: "records", read: "owner", write: "key", seconds: 600, max: 1000 },
 			"page-log": { shape: "records", read: "key", write: "owner", seconds: 2592000, max: 1000 },

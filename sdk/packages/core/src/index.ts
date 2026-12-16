@@ -603,6 +603,12 @@ export {
 	DEFAULT_RELAY_POLL_INTERVAL_MS,
 	RELAY_COMPUTER_ICONS,
 } from "./services/global-settings";
+// LOCAL PATCH (2026-12-16): the web push key pair (RelayPushKeys and its read and write).
+export type { RelayPushKeys } from "./services/global-settings";
+export {
+	readRelayPushKeysGlobally,
+	setRelayPushKeysGlobally,
+} from "./services/global-settings";
 export type {
 	MarketplaceActionResult,
 	MarketplaceEntryInput,

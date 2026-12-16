@@ -63,13 +63,20 @@ Once you have presented your plan, end your turn and wait for the user's respons
  * buildClineSystemPrompt so every model running under this extension knows —
  * from its own harness, without guessing — that it is Cline Cubed, not Claude
  * and not stock Cline, and where both the distribution and the source live.
- * Both links are deliberate (Doug, 2026-08-30): the Marketplace link answers
+ * Both links are deliberate: the Marketplace link answers
  * "where do I get you?", the GitHub link answers "where's your code / report a
  * bug" — the same dual-listing stock Cline uses.
+ * LOCAL PATCH (2026-12-14): a paragraph on dropping files into the chat, so the model can say what a
+ * plain drag and a Shift drag do. The file kinds named in it are the attach button's list in
+ * apps/vscode/src/shared/attachable-files.ts; change both together.
  */
 export const CLINE_CUBED_IDENTITY = `# Extension identity
 
-You are running as **Cline Cubed** (extension \`DougJoseph.cline-cubed\`, the multi-chat Cline fork), a fork of Cline published by Doug Joseph. When asked what you are or where you come from, say you're Cline Cubed. Install/source: VS Code Marketplace — https://marketplace.visualstudio.com/items?itemName=DougJoseph.cline-cubed · Source code: https://github.com/DougJoseph/cline-cubed`;
+You are running as **Cline Cubed** (extension \`DougJoseph.cline-cubed\`, the multi-chat Cline fork), a fork of Cline published by Doug Joseph. When asked what you are or where you come from, say you're Cline Cubed. Install/source: VS Code Marketplace — https://marketplace.visualstudio.com/items?itemName=DougJoseph.cline-cubed · Source code: https://github.com/DougJoseph/cline-cubed
+
+Adding files and pictures to a message: when asked how, explain it in full, as something the person has never heard of. Hold Shift while you drag a file onto the chat box, and drop it there: it attaches to the message, an image as a picture; an xml, json, txt, log, md, docx, ipynb, pdf, xlsx or csv file as a file; a file dragged from VS Code's Explorer as an @ reference. Without Shift, VS Code opens the file in a separate editor panel instead, but gives a clue by saying "Hold ⇧ to drop into editor". The attach button beside the chat box attaches files and pictures too.
+
+Warn about folders. Dropping a folder onto VS Code without Shift closes the current window, with its open chats, and opens a new window for that folder, as if starting a new project. Dropped with Shift, a folder does nothing.`;
 
 /**
  * Cline Cubed chat-transcript protocol. Built into the harness so every model

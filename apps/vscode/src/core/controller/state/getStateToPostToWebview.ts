@@ -109,6 +109,7 @@ export async function getStateToPostToWebview(controller: {
 	const imagesPerImageDecodedLimitMb = stateManager.getGlobalSettingsKey("imagesPerImageDecodedLimitMb")
 	const imageDescriber = stateManager.getGlobalSettingsKey("imageDescriber")
 	const earlierImages = stateManager.getGlobalSettingsKey("earlierImages")
+	const commandRows = stateManager.getGlobalSettingsKey("commandRows")
 	const globalClineRulesToggles = stateManager.getGlobalStateKey("globalClineRulesToggles")
 	const globalWorkflowToggles = stateManager.getGlobalStateKey("globalWorkflowToggles")
 	const globalSkillsToggles = stateManager.getGlobalStateKey("globalSkillsToggles")
@@ -209,6 +210,7 @@ export async function getStateToPostToWebview(controller: {
 		imagesPerImageDecodedLimitMb,
 		imageDescriber,
 		earlierImages,
+		commandRows,
 		imageBridgeDebug: getBridgeDebugRuns(),
 		platform,
 		environment,

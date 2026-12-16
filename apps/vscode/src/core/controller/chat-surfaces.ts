@@ -42,6 +42,23 @@ export function setChatSurfaceEvictionNotifier(surfaceId: string, notify: () => 
 }
 
 /**
+ * Per-surface: whether its webview is on screen now (a sidebar view open, an editor tab the one
+ * shown in its group). The hosts layer registers a probe per surface, as it does the notifiers.
+ */
+const visibilityProbes = new Map<string, () => boolean>()
+
+/** Register the check that says whether a surface's webview is on screen. */
+export function setChatSurfaceVisibilityProbe(surfaceId: string, isVisible: () => boolean): void {
+	visibilityProbes.set(surfaceId, isVisible)
+}
+
+/** Whether a session is on screen in this window: bound to a surface whose webview is visible. */
+export function isSessionOnScreen(sessionId: string): boolean {
+	const surfaceId = chatSurfaceForSession(sessionId)
+	return surfaceId !== undefined && visibilityProbes.get(surfaceId)?.() === true
+}
+
+/**
  * Listeners told whenever the surface↔session map changes.
  *
  * The chats list renders which chat is open where, so it has to hear about every bind, unbind and
@@ -113,11 +130,33 @@ export function registerChatSurface(surfaceId: string, sessionId: string | null 
 	}
 }
 
-/** Forget a surface (its webview closed). */
+/**
+ * Called with a surface's id when its webview closes. A closed webview cannot cancel its own
+ * streaming requests, so the gRPC layer listens here and ends every stream the surface held; the
+ * listener lives there because this module stays free of the request registry. Not cleared by
+ * `__resetChatSurfacesForTest`: the gRPC layer registers it once, when it loads.
+ */
+const surfaceClosedListeners = new Set<(surfaceId: string) => void>()
+
+/** Register a listener for a surface's webview closing. Returns its removal. */
+export function onChatSurfaceClosed(listener: (surfaceId: string) => void): () => void {
+	surfaceClosedListeners.add(listener)
+	return () => surfaceClosedListeners.delete(listener)
+}
+
+/** Forget a surface (its webview closed), and end the streams it held. */
 export function unregisterChatSurface(surfaceId: string): void {
 	surfaceSessions.delete(surfaceId)
 	evictionNotifiers.delete(surfaceId)
+	visibilityProbes.delete(surfaceId)
 	clearActiveChatSurface(surfaceId)
+	for (const listener of surfaceClosedListeners) {
+		try {
+			listener(surfaceId)
+		} catch (error) {
+			Logger.error(`Error ending the streams of closed surface ${surfaceId}:`, error)
+		}
+	}
 	notifySurfacesChanged()
 }
 
@@ -316,6 +355,7 @@ export function requireTargetSurface(eventName: string, targetSurfaceId: string 
 export function __resetChatSurfacesForTest(): void {
 	surfaceSessions.clear()
 	evictionNotifiers.clear()
+	visibilityProbes.clear()
 	surfacesChangedListeners.clear()
 	chatTitleListeners.clear()
 	activeChatSurfaceId = undefined

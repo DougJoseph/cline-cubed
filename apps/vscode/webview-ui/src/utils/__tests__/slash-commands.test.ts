@@ -238,4 +238,75 @@ describe("slash-commands", () => {
 			expect(match).toBeNull()
 		})
 	})
+
+	describe("/new, /delete and /newtask in the menu", () => {
+		it("lists /new and /delete with their descriptions, and /newtask as the alias of /compact it is", () => {
+			const named = Object.fromEntries(getMatchingSlashCommands("").map((cmd) => [cmd.name, cmd.description]))
+			expect(named.new).toBe("Starts a new chat")
+			expect(named.delete).toBe("Deletes this chat and starts a new one")
+			expect(named.newtask).toBe("Alias for /compact: condenses this chat and continues in it")
+		})
+	})
+
+	describe("the menu's order", () => {
+		const names = (commands: { name: string }[]) => commands.map((cmd) => cmd.name)
+		const workflows = { "/w/n": true, "/w/nightly.md": true }
+		const mcpServers = [createMockMcpServer({ name: "s", prompts: [{ name: "p", description: "A prompt" }] })]
+		const everything = () => getMatchingSlashCommands("", workflows, {}, undefined, undefined, mcpServers)
+
+		it("typing any command's full name puts that command first, for every command the menu offers", () => {
+			for (const command of everything()) {
+				const result = getMatchingSlashCommands(command.name, workflows, {}, undefined, undefined, mcpServers)
+				expect(result[0]?.name, `typing "${command.name}"`).toBe(command.name)
+			}
+		})
+
+		it("an exact match is first regardless of case", () => {
+			expect(getMatchingSlashCommands("NEW")[0]?.name).toBe("new")
+		})
+
+		it("after an exact match or without one: the shortest name first, ties alphabetical", () => {
+			const result = names(getMatchingSlashCommands("n"))
+			const lengths = result.map((name) => name.length)
+			expect(lengths).toEqual([...lengths].sort((a, b) => a - b))
+			for (let i = 1; i < result.length; i++) {
+				if (result[i].length === result[i - 1].length) {
+					expect(result[i - 1] < result[i], `${result[i - 1]} before ${result[i]}`).toBe(true)
+				}
+			}
+			expect(result.indexOf("notify")).toBeLessThan(result.indexOf("notifications"))
+			expect(result.indexOf("new")).toBeLessThan(result.indexOf("newtask"))
+			expect(names(getMatchingSlashCommands("newt"))).toContain("newtask")
+		})
+
+		it("with nothing typed, each section is alphabetical and the sections keep their order", () => {
+			const all = everything()
+			const sections = all.map((cmd) => cmd.section ?? "default")
+			expect(sections).toEqual(
+				[...sections].sort((a, b) => ["default", "custom", "mcp"].indexOf(a) - ["default", "custom", "mcp"].indexOf(b)),
+			)
+			for (const section of ["default", "custom", "mcp"]) {
+				const inSection = names(all.filter((cmd) => (cmd.section ?? "default") === section))
+				expect(inSection).toEqual([...inSection].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())))
+			}
+		})
+
+		it("an exact match that is a workflow brings its section to the top", () => {
+			const result = getMatchingSlashCommands("n", workflows, {}, undefined, undefined, mcpServers)
+			expect(result[0]).toMatchObject({ name: "n", section: "custom" })
+			expect(result.findIndex((cmd) => cmd.section !== "custom")).toBeGreaterThan(
+				result.filter((cmd) => cmd.section === "custom").length - 1,
+			)
+		})
+
+		it("each section's commands sit together, so the menu's rows match the list Enter reads", () => {
+			for (const query of ["", "n", "new", "c", "mcp"]) {
+				const sections = getMatchingSlashCommands(query, workflows, {}, undefined, undefined, mcpServers).map(
+					(cmd) => cmd.section ?? "default",
+				)
+				const changes = sections.filter((section, i) => i > 0 && section !== sections[i - 1]).length
+				expect(changes, `query "${query}"`).toBe(new Set(sections).size - (sections.length ? 1 : 0))
+			}
+		})
+	})
 })

@@ -41,6 +41,11 @@ export interface RemoteChatMode {
 	effort?: OpenaiReasoningEffort
 	/** The levels the chat's model takes; absent when it takes no effort. */
 	effortLevels?: readonly OpenaiReasoningEffort[]
+	/**
+	 * The profile the chat runs on in its mode: its own, else the default's. Absent when the chat
+	 * follows the default and the default matches no saved profile.
+	 */
+	profile?: string
 	/** The presets the page offers, in order, and the name and description of every mode, from the one table. */
 	presets: readonly ChatModePreset[]
 	modes: Record<ChatModeName, { label: string; description: string }>
@@ -96,15 +101,31 @@ function storedEffort(controller: Controller, mode: "plan" | "act", levels: read
 
 export async function readRemoteChatMode(controller: Controller, chatId: string | undefined): Promise<RemoteChatMode> {
 	const state = await chatModeState(controller, chatId)
+	// A chat on its own profile shows that profile, its model's levels and the chat's own effort.
+	const own = chatId ? await controller.chatProfileView(chatId, state.mode) : undefined
+	if (own) {
+		return {
+			preset: chatModeName(state),
+			mode: state.mode,
+			actions: state.actions,
+			...(own.effort ? { effort: own.effort } : {}),
+			...(own.effortLevels ? { effortLevels: own.effortLevels } : {}),
+			profile: own.name,
+			presets: CHAT_MODE_PRESETS,
+			modes: PAGE_MODES,
+		}
+	}
 	const model = await modeModel(controller, state.mode)
 	const effortLevels = reasoningEffortLevels(model)
 	const effort = effortLevels ? storedEffort(controller, state.mode, effortLevels) : undefined
+	const defaultProfile = controller.stateManager.getGlobalStateKey("modelProfileActive")?.[state.mode]
 	return {
 		preset: chatModeName(state),
 		mode: state.mode,
 		actions: state.actions,
 		...(effort ? { effort } : {}),
 		...(effortLevels ? { effortLevels } : {}),
+		...(defaultProfile ? { profile: defaultProfile } : {}),
 		presets: CHAT_MODE_PRESETS,
 		modes: PAGE_MODES,
 	}
@@ -139,6 +160,11 @@ export async function setRemoteChatAction(
  */
 export async function setRemoteChatEffort(controller: Controller, chatId: string | undefined, effort: OpenaiReasoningEffort) {
 	const state = await chatModeState(controller, chatId)
+	// Cline Cubed: a chat on its own profile keeps its own effort; nothing shared is written for it.
+	if (chatId && (await controller.chatProfileView(chatId, state.mode))) {
+		await controller.setChatProfileEffort(chatId, state.mode, effort)
+		return
+	}
 	const model = await modeModel(controller, state.mode)
 	if (!reasoningEffortLevels(model)?.includes(effort)) {
 		return

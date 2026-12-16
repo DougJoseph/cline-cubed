@@ -303,6 +303,7 @@ message Settings {
   optional string image_describer = 201;
   optional string earlier_images = 202;
   optional bool consent_suggestion_enabled = 203;
+  optional string command_rows = 204;
 }
 
 message State {
@@ -465,6 +466,8 @@ message UpdateSettingsRequest {
   optional string earlier_images = 54;
   // Cline Cubed: suggest a one-line consent reply in the chat input, accepted with Tab.
   optional bool consent_suggestion_enabled = 55;
+  // Cline Cubed: how a command row shows: "folded", "preview" or "full".
+  optional string command_rows = 56;
 }
 
 message UpdateTerminalConnectionTimeoutRequest {

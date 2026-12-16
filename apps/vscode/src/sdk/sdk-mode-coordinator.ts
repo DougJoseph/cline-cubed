@@ -36,7 +36,8 @@ export interface SdkModeCoordinatorOptions {
 	getWorkspaceRoot: () => Promise<string>
 	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[]>
 	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
-	emitClineAuthError: () => void
+	/** Cline Cubed: writes the "Sign in to Cline" rows, and the error phase, into the named chat. */
+	emitClineAuthError: (sessionId?: string) => void
 	/** Cline Cubed: `sessionId` names the chat, as it does for every call below that takes one. */
 	resetMessageTranslator: (sessionId?: string) => void
 	postStateToWebview: (sessionId?: string) => Promise<void>
@@ -291,6 +292,8 @@ export class SdkModeCoordinator {
 			const config = await this.options.sessionConfigBuilder.build({
 				cwd,
 				mode: newMode,
+				// Cline Cubed: the chat's own profile for the mode it is switching to.
+				sessionId: oldSessionId,
 			})
 			Logger.log(
 				`[SdkController] Mode rebuild config: mode=${newMode}, provider=${config.providerId}, model=${config.modelId}, hasApiKey=${!!config.apiKey}`,
@@ -304,7 +307,7 @@ export class SdkModeCoordinator {
 				// The session still runs with the old mode's tools, so roll the
 				// setting back to keep the UI toggle coherent with it.
 				this.options.setChatMode(oldSessionId, previousMode)
-				this.options.emitClineAuthError()
+				this.options.emitClineAuthError(oldSessionId)
 				await this.options.postStateToWebview(oldSessionId)
 				return false
 			}

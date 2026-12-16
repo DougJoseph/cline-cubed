@@ -1,9 +1,9 @@
 import type { McpServer } from "@shared/mcp"
-import React, { useCallback, useEffect, useRef } from "react"
+import React, { Fragment, useCallback, useEffect, useRef } from "react"
 import ScreenReaderAnnounce from "@/components/common/ScreenReaderAnnounce"
 import { useMenuAnnouncement } from "@/hooks/useMenuAnnouncement"
 import type { SlashCommand } from "@/utils/slash-commands"
-import { getMatchingSlashCommands } from "@/utils/slash-commands"
+import { getMatchingSlashCommands, slashCommandSection } from "@/utils/slash-commands"
 
 interface SlashCommandMenuProps {
 	onSelect: (command: SlashCommand) => void
@@ -41,9 +41,19 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 		remoteWorkflows,
 		mcpServers,
 	)
-	const defaultCommands = filteredCommands.filter((cmd) => cmd.section === "default" || !cmd.section)
-	const workflowCommands = filteredCommands.filter((cmd) => cmd.section === "custom")
-	const mcpCommands = filteredCommands.filter((cmd) => cmd.section === "mcp")
+	// The sections in the order the list gives them: the one holding an exact match comes first, so the row at
+	// each position is the command Enter runs at that position.
+	const SECTION_TITLES = { default: "Default Commands", custom: "Workflow Commands", mcp: "MCP Prompts" } as const
+	const sections: { key: keyof typeof SECTION_TITLES; commands: SlashCommand[]; offset: number }[] = []
+	filteredCommands.forEach((cmd, index) => {
+		const key = slashCommandSection(cmd)
+		const last = sections[sections.length - 1]
+		if (last && last.key === key) {
+			last.commands.push(cmd)
+		} else {
+			sections.push({ key, commands: [cmd], offset: index })
+		}
+	})
 
 	// Screen reader announcements
 	const getCommandLabel = useCallback((command: SlashCommand) => {
@@ -143,9 +153,16 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 				style={{ maxHeight: "min(200px, calc(50vh))", overscrollBehavior: "contain" }}>
 				{filteredCommands.length > 0 ? (
 					<>
-						{renderCommandSection(defaultCommands, "Default Commands", 0, true)}
-						{renderCommandSection(workflowCommands, "Workflow Commands", defaultCommands.length, false)}
-						{renderCommandSection(mcpCommands, "MCP Prompts", defaultCommands.length + workflowCommands.length, true)}
+						{sections.map((section) => (
+							<Fragment key={section.key}>
+								{renderCommandSection(
+									section.commands,
+									SECTION_TITLES[section.key],
+									section.offset,
+									section.key !== "custom",
+								)}
+							</Fragment>
+						))}
 					</>
 				) : (
 					<div aria-selected="false" className="py-2 px-3 cursor-default flex flex-col" role="option">

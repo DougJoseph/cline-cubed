@@ -1611,3 +1611,65 @@ describe("updateHistoryItem", () => {
 		expect(result[1].id).toBe("task-old")
 	})
 })
+
+describe("buildSessionConfig — a chat on its own profile", () => {
+	const shared = {
+		planModeApiProvider: "deepseek",
+		actModeApiProvider: "deepseek",
+		planModeApiModelId: "deepseek-v4-flash",
+		actModeApiModelId: "deepseek-v4-flash",
+		actModeReasoningEffort: "low",
+		deepSeekApiKey: "deepseek-key",
+		openAiApiKey: "local-key",
+		openAiBaseUrl: "http://shared.example/v1",
+	}
+	const profile = {
+		name: "Local Qwen",
+		providerId: "openai",
+		baseUrl: "http://profile.example/v1",
+		providerContextWindow: 64_000,
+		modelId: "qwen-local",
+		reasoningEffort: "xhigh",
+		overrides: { maxTokens: 4096, contextWindow: 64_000, supportsVision: true },
+		images: {
+			imagesTotalLimitMb: 10,
+			imagesPerImageLimitMb: 5,
+			imagesPerImageDecodedLimitMb: 20,
+			imageDescriber: "imageModeFirst" as const,
+			earlierImages: "pictures" as const,
+		},
+		savedAt: 1,
+	}
+
+	it("runs on the profile's provider, model and base URL, with the key saved for its provider", async () => {
+		mocks.stateManager.getApiConfiguration.mockReturnValue(shared as any)
+
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace", mode: "act", profile })
+
+		expect(config.providerId).toBe("openai-compatible")
+		expect(config.modelId).toBe("qwen-local")
+		expect(config.apiKey).toBe("local-key")
+		expect(config.providerConfig).toMatchObject({ baseUrl: "http://profile.example/v1", maxInputTokens: 64_000 })
+	})
+
+	it("states an empty base URL and context window, so the shared provider entry's are not filled in", async () => {
+		mocks.stateManager.getApiConfiguration.mockReturnValue(shared as any)
+		const { baseUrl: _b, providerContextWindow: _c, ...bare } = profile
+
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace", mode: "act", profile: bare })
+
+		expect(Object.hasOwn(config.providerConfig as object, "baseUrl")).toBe(true)
+		expect((config.providerConfig as { baseUrl?: string }).baseUrl).toBeUndefined()
+		expect(Object.hasOwn(config.providerConfig as object, "maxInputTokens")).toBe(true)
+	})
+
+	it("without a profile, runs on the shared setup as before", async () => {
+		mocks.stateManager.getApiConfiguration.mockReturnValue(shared as any)
+
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace", mode: "act" })
+
+		expect(config.providerId).toBe("deepseek")
+		expect(config.modelId).toBe("deepseek-v4-flash")
+		expect(config.apiKey).toBe("deepseek-key")
+	})
+})

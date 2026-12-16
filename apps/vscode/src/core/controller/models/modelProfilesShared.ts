@@ -1,16 +1,27 @@
 import { ModelProfileSummary, ModelProfilesResponse } from "@/shared/proto/cline/models"
 import { Logger } from "@/shared/services/Logger"
+import { profileEffortLevels, profileModelInfo } from "../../profiles/chatProfileView"
 import type { ModelProfilesView } from "../../profiles/modelProfiles"
 
 /** Cline Cubed: a model-profiles result as the webview receives it. */
 export function toModelProfilesResponse(view: ModelProfilesView, nameExists = false): ModelProfilesResponse {
 	return ModelProfilesResponse.create({
-		profiles: view.profiles.map((profile) =>
-			ModelProfileSummary.create({ name: profile.name, providerId: profile.providerId, modelId: profile.modelId }),
-		),
+		profiles: view.profiles.map((profile) => {
+			const modelInfo = profileModelInfo(profile)
+			return ModelProfileSummary.create({
+				name: profile.name,
+				providerId: profile.providerId,
+				modelId: profile.modelId,
+				reasoningEffort: profile.reasoningEffort ?? "",
+				effortLevels: [...(profileEffortLevels(profile, modelInfo) ?? [])],
+				supportsImages: modelInfo?.supportsImages === true,
+			})
+		}),
 		activeName: view.activeName,
 		activeEdited: view.activeEdited,
 		nameExists,
+		defaultName: view.defaultName ?? view.activeName,
+		activeIsChatsOwn: view.activeIsChatsOwn === true,
 	})
 }
 

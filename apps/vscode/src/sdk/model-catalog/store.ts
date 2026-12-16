@@ -463,8 +463,16 @@ function resolveSelection(selection: ModelSelection, baseModelInfoHint?: BaseMod
 	}
 }
 
-export function resolveRuntimeModelSelection(providerId: ProviderId, modelId: string): ResolvedModelSelection {
-	return resolveSelection({ providerId, modelId })
+/**
+ * The model's resolved settings. With `overrides` given (Cline Cubed: a chat's own profile), those are
+ * used in place of the overrides stored for the model, so an empty set means none.
+ */
+export function resolveRuntimeModelSelection(
+	providerId: ProviderId,
+	modelId: string,
+	overrides?: ModelSelectionOverrides,
+): ResolvedModelSelection {
+	return resolveSelection({ providerId, modelId, ...(overrides !== undefined ? { overrides } : {}) })
 }
 
 function readSelectionFromProviderSettings(providerId: ProviderId): ResolvedModelSelection | undefined {

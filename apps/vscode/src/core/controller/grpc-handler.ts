@@ -5,7 +5,7 @@ import { GrpcRequestRegistry } from "@/core/controller/grpc-request-registry"
 import { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { GrpcCancel, GrpcRequest } from "@/shared/WebviewMessage"
-import { tagStreamWithSurface } from "./chat-surfaces"
+import { onChatSurfaceClosed, surfaceForStream, tagStreamWithSurface } from "./chat-surfaces"
 
 /**
  * Type definition for a streaming response handler
@@ -195,6 +195,17 @@ export async function handleGrpcRequestCancel(postMessageToWebview: PostMessageT
 
 // Registry to track active gRPC requests and their cleanup functions
 const requestRegistry = new GrpcRequestRegistry()
+
+// Cline Cubed: a chat tab that closes cannot send a cancel for its own streams, so they would stay
+// registered and the next push would go to the closed webview ("Webview is disposed"). End every
+// stream the closed surface held; cancelling runs each stream's own cleanup.
+onChatSurfaceClosed((surfaceId) => {
+	for (const [requestId, info] of requestRegistry.getAllRequests()) {
+		if (info.responseStream && surfaceForStream(info.responseStream) === surfaceId) {
+			requestRegistry.cancelRequest(requestId)
+		}
+	}
+})
 
 /**
  * Get the request registry instance

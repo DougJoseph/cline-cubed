@@ -1,4 +1,5 @@
 import { MAX_CONVERTIBLE_IMAGE_BYTES } from "@integrations/misc/convert-image"
+import { OTHER_ATTACHABLE_FILE_EXTENSIONS } from "@shared/attachable-files"
 import { hasImageExtension, IMAGE_FILE_EXTENSIONS } from "@shared/image-format"
 import fs from "fs/promises"
 import * as path from "path"
@@ -11,7 +12,7 @@ import { Logger } from "@/shared/services/Logger"
  * For models which don't support images, will not allow them to be selected
  */
 export async function selectFiles(imagesAllowed: boolean): Promise<{ images: string[]; files: string[] }> {
-	const OTHER_FILE_EXTENSIONS = ["xml", "json", "txt", "log", "md", "docx", "ipynb", "pdf", "xlsx", "csv"]
+	const OTHER_FILE_EXTENSIONS = OTHER_ATTACHABLE_FILE_EXTENSIONS
 
 	const showDialogueResponse = await HostProvider.window.showOpenDialogue({
 		canSelectMany: true,

@@ -50,7 +50,7 @@ export async function prepareTaskResumeStartInput(
 
 	const modeValue = deps.loadChatMode ? await deps.loadChatMode(taskId) : deps.stateManager.getGlobalSettingsKey("mode")
 	const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
-	const config = await deps.sessionConfigBuilder.build({ cwd, mode })
+	const config = await deps.sessionConfigBuilder.build({ cwd, mode, sessionId: taskId })
 	config.sessionId = taskId
 
 	const isLegacyTask = await deps.taskHistory.isLegacyTask(taskId)

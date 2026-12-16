@@ -26,6 +26,8 @@ const chatMode: ChatMode = {
 	choosePreset: vi.fn(async () => {}),
 	toggleAction: vi.fn(async () => {}),
 	cycle: vi.fn(async () => {}),
+	notify: false,
+	toggleNotify: vi.fn(async () => {}),
 }
 
 function openPopup() {
@@ -94,6 +96,36 @@ describe("ModeButton", () => {
 		expect(effort.setEffort).toHaveBeenLastCalledWith("xhigh")
 		fireEvent.keyDown(group, { key: "ArrowLeft" })
 		expect(effort.setEffort).toHaveBeenLastCalledWith("medium")
+	})
+
+	it("draws Notify me after the five auto-approve options, showing the setting and changing it on a click", () => {
+		openPopup()
+		const notify = screen.getByTestId("mode-notify")
+		expect(notify.getAttribute("aria-label")).toBe("Notify me")
+		expect(notify.getAttribute("aria-pressed")).toBe("false")
+		expect(notify.previousElementSibling?.previousElementSibling?.getAttribute("data-testid")).toBe("mode-action-useMcp")
+		fireEvent.click(notify)
+		expect(chatMode.toggleNotify).toHaveBeenCalledTimes(1)
+		expect(chatMode.toggleAction).not.toHaveBeenCalled()
+	})
+
+	it("says in the bell's tooltip that /notify switches it too", async () => {
+		// The tooltip measures itself; the test environment has no ResizeObserver.
+		vi.stubGlobal(
+			"ResizeObserver",
+			class ResizeObserver {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		openPopup()
+		fireEvent.focus(screen.getByTestId("mode-notify"))
+		const tips = await screen.findAllByText(
+			"Notify me when a chat needs me or has finished, while I cannot see it: off. Typing /notify in a chat switches it too.",
+		)
+		expect(tips.length).toBeGreaterThan(0)
+		vi.unstubAllGlobals()
 	})
 
 	it("reads Model default when no level is stored", () => {

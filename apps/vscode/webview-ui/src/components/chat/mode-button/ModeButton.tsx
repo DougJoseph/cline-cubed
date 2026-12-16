@@ -164,6 +164,28 @@ const ModeButton = ({ chatMode, togglePlanActKeys }: ModeButtonProps) => {
 										</Tooltip>
 									)
 								})}
+								<span aria-hidden="true" className="w-px h-4 mx-1 bg-(--vscode-editorGroup-border)" />
+								<Tooltip>
+									<TooltipContent side="top">
+										{`Notify me when a chat needs me or has finished, while I cannot see it: ${chatMode.notify ? "on" : "off"}. Typing /notify in a chat switches it too.`}
+									</TooltipContent>
+									<TooltipTrigger asChild>
+										<button
+											aria-label="Notify me"
+											aria-pressed={chatMode.notify}
+											className={cn(
+												"flex items-center justify-center w-7 h-6 rounded-xs border cursor-pointer",
+												chatMode.notify
+													? "bg-(--vscode-button-background) text-(--vscode-button-foreground) border-(--vscode-button-background)"
+													: "bg-transparent text-(--vscode-descriptionForeground) border-(--vscode-editorGroup-border)",
+											)}
+											data-testid="mode-notify"
+											onClick={() => void chatMode.toggleNotify()}
+											type="button">
+											<span className="codicon codicon-bell" />
+										</button>
+									</TooltipTrigger>
+								</Tooltip>
 							</div>
 						</div>
 

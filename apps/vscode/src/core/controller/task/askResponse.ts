@@ -82,6 +82,11 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 				mode: controller.getChatModeState(targetSessionId || task.taskId).mode,
 				debugEnabled: controller.stateManager.getGlobalSettingsKey("debugLoggingEnabled"),
 				sessionId: targetSessionId || task.taskId,
+				// Cline Cubed: a chat on its own profile is judged by that profile's Supports Images.
+				profile: controller.getChatProfile(
+					targetSessionId || task.taskId,
+					controller.getChatModeState(targetSessionId || task.taskId).mode,
+				),
 			})
 		} catch (error) {
 			Logger.warn("Image bridge interception skipped:", error)

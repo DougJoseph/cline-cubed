@@ -11,7 +11,7 @@ vi.mock("@/sdk/provider-migration", () => ({
 	}),
 }))
 
-const { listModelProfiles, saveModelProfile } = await import("./modelProfiles")
+const { applyModelProfileToChat, listModelProfiles, listModelProfilesForChat, saveModelProfile } = await import("./modelProfiles")
 type Controller = Parameters<typeof listModelProfiles>[0]
 
 const providerId = parseProviderId("openrouter")
@@ -89,5 +89,90 @@ describe("model profiles: the edited mark", () => {
 		await saveModelProfile(controller, "Qwen Flash", "act", false)
 		const saved = (state.modelProfiles as Array<{ reasoning?: unknown }>)[0]
 		expect(saved.reasoning).toEqual({ enabled: true, effort: "high" })
+	})
+})
+
+describe("model profiles: a chat's own profile", () => {
+	beforeEach(() => {
+		providerReasoning = undefined
+	})
+
+	function withChats(controller: Controller, separate: boolean, state: Record<string, unknown>) {
+		state.planActSeparateModelsSetting = separate
+		const chats: Record<string, { plan?: string; act?: string }> = {}
+		const setChatProfile = vi.fn(async (sessionId: string, modes: Array<"plan" | "act">, name: string) => {
+			chats[sessionId] = { ...(chats[sessionId] ?? {}) }
+			for (const mode of modes) chats[sessionId][mode] = name
+		})
+		Object.assign(controller, {
+			loadChatProfileNames: vi.fn(async (sessionId: string) => chats[sessionId] ?? {}),
+			getChatProfile: (sessionId: string, mode: "plan" | "act") => {
+				const name = chats[sessionId]?.[mode]
+				return (state.modelProfiles as Array<{ name: string }>).find((p) => p.name === name)
+			},
+			setChatProfile,
+		})
+		return { chats, setChatProfile }
+	}
+
+	it("a switch in a chat changes that chat only, and writes nothing shared", async () => {
+		const { controller, state } = makeController()
+		await saveModelProfile(controller, "Qwen Flash", "act", false)
+		await saveModelProfile(controller, "Qwen Deep", "act", false)
+		const { chats, setChatProfile } = withChats(controller, true, state)
+		const before = JSON.stringify(state)
+
+		const view = await applyModelProfileToChat(controller, "Qwen Flash", "act", "chat-1")
+
+		expect(setChatProfile).toHaveBeenCalledWith("chat-1", ["act"], "Qwen Flash")
+		expect(chats).toEqual({ "chat-1": { act: "Qwen Flash" } })
+		expect(JSON.stringify(state)).toBe(before)
+		expect(view).toMatchObject({
+			activeName: "Qwen Flash",
+			activeEdited: false,
+			defaultName: "Qwen Deep",
+			activeIsChatsOwn: true,
+		})
+	})
+
+	it("switches both of the chat's modes when Plan and Act share one model", async () => {
+		const { controller, state } = makeController()
+		await saveModelProfile(controller, "Qwen Flash", "act", false)
+		const { setChatProfile } = withChats(controller, false, state)
+		await applyModelProfileToChat(controller, "Qwen Flash", "act", "chat-1")
+		expect(setChatProfile).toHaveBeenCalledWith("chat-1", ["plan", "act"], "Qwen Flash")
+	})
+
+	it("refuses a name no profile has", async () => {
+		const { controller, state } = makeController()
+		withChats(controller, true, state)
+		await expect(applyModelProfileToChat(controller, "Nothing", "act", "chat-1")).rejects.toThrow(
+			'No profile is named "Nothing".',
+		)
+	})
+
+	it("a chat with no profile of its own, and a panel with no chat, see the default", async () => {
+		const { controller, state } = makeController()
+		await saveModelProfile(controller, "Qwen Flash", "act", false)
+		withChats(controller, true, state)
+		expect(await listModelProfilesForChat(controller, "act", "chat-2")).toMatchObject({
+			activeName: "Qwen Flash",
+			defaultName: "Qwen Flash",
+			activeIsChatsOwn: false,
+		})
+		expect(await listModelProfilesForChat(controller, "act", undefined)).toMatchObject({
+			activeName: "Qwen Flash",
+			activeIsChatsOwn: false,
+		})
+	})
+
+	it("a chat's own profile is never marked edited, even when the default has been edited", async () => {
+		const { controller, state } = makeController()
+		await saveModelProfile(controller, "Qwen Flash", "act", false)
+		const { chats } = withChats(controller, true, state)
+		chats["chat-1"] = { act: "Qwen Flash" }
+		chooseEffort(state, "low")
+		expect(listModelProfiles(controller, "act").activeEdited).toBe(true)
+		expect((await listModelProfilesForChat(controller, "act", "chat-1")).activeEdited).toBe(false)
 	})
 })

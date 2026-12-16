@@ -10,6 +10,24 @@ import { z } from "zod";
 export const INPUT_ARG_CHAR_LIMIT = 6000;
 
 /**
+ * LOCAL PATCH (2026-12-13): the instruction for a tool call's plain-language line, shown to the
+ * person watching in place of the tool's fixed header. Optional in validation, so a call without it
+ * still runs.
+ */
+export const CALL_DESCRIPTION_INSTRUCTION =
+	"A plain-language summary of what this call does, in a few words, for the person watching. Say what it actually does, including anything it changes, deletes, sends or overwrites. Do not give its purpose, a reason it is safe, or a softer word than the truth. Example: 'Find every place the chat list is rebuilt'.";
+
+/** LOCAL PATCH (2026-12-13): the sentence each tool's description carries about that line. */
+export const CALL_DESCRIPTION_REMINDER =
+	" Fill in `description` on every call with a plain-language summary of what the call does.";
+
+/** LOCAL PATCH (2026-12-13): the optional `description` input every fork-defined tool takes. */
+export const CallDescriptionSchema = z
+	.string()
+	.optional()
+	.describe(CALL_DESCRIPTION_INSTRUCTION);
+
+/**
  * Schema for read tool input
  */
 const AbsolutePath = z
@@ -60,6 +78,7 @@ export const ReadFilesInputSchema = z.object({
 		.describe(
 			"Array of file read requests; each element is one file and must include path. Omit start_line/end_line or set them to null to read from the start; provide integers on the same object as the path to return only that inclusive one-based line range — never emit a range as its own array element. Reads are capped, so page through long files with start_line/end_line. Prefer this tool over running terminal command to get file content for better performance and reliability.",
 		),
+	description: CallDescriptionSchema,
 });
 
 const ReadFileRangeAliasFields = {
@@ -112,6 +131,7 @@ export const SearchCodebaseInputSchema = z.object({
 	queries: z
 		.array(z.string())
 		.describe("Array of regex search queries to execute"),
+	description: CallDescriptionSchema,
 });
 
 /**
@@ -150,10 +170,12 @@ export const RunCommandsInputSchema = z.object({
 	commands: z
 		.array(CommandInputSchema)
 		.describe("Array of complete shell command strings to execute."),
+	description: CallDescriptionSchema,
 });
 
 const StructuredCommandsInputSchema = z.object({
 	commands: z.array(StructuredCommandEntrySchema),
+	description: CallDescriptionSchema,
 });
 
 /**
@@ -186,6 +208,7 @@ export const FetchWebContentInputSchema = z.object({
 	requests: z
 		.array(WebFetchRequestSchema)
 		.describe("Array of the URLs for the web fetch requests"),
+	description: CallDescriptionSchema,
 });
 
 /**
@@ -218,6 +241,7 @@ export const EditFileInputSchema = z
 			.describe(
 				"Optional positive one-based boundary line. When provided, the tool inserts new_text before that line instead of performing a replacement edit; use line_count + 1 to append at EOF.",
 			),
+		description: CallDescriptionSchema,
 	})
 	.describe(
 		"Edit a text file by replacing old_text with new_text, create the file with new_text if it does not exist, or insert new_text at insert_line when insert_line is provided. Prefer using this tool for file edits over shell commands. IMPORTANT: large edits can time out, so use small chunks and multiple calls when possible.",
@@ -234,6 +258,7 @@ export const ApplyPatchInputSchema = z
 			.describe(
 				"The freeform apply_patch payload in the canonical patch grammar (e.g *** Begin Patch, *** Update File:, @@, and *** End Patch).",
 			),
+		description: CallDescriptionSchema,
 	})
 	.describe(
 		"Modify or create a text file by applying patches using the canonical apply_patch diff grammar. Prefer sending the patch body directly rather than wrapping it in shell syntax. IMPORTANT: large patches can time out, so use small chunks and multiple calls when possible.",

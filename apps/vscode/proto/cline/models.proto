@@ -71,11 +71,16 @@ service ModelsService {
   rpc applyModelProfile(ModelProfileNameRequest) returns (ModelProfilesResponse);
   rpc renameModelProfile(RenameModelProfileRequest) returns (ModelProfilesResponse);
   rpc deleteModelProfile(ModelProfileNameRequest) returns (ModelProfilesResponse);
+  // Cline Cubed: sets the effort of one chat that runs on its own profile. Only that chat changes.
+  rpc setChatProfileEffort(ChatProfileEffortRequest) returns (BooleanResponse);
 }
 
 // Cline Cubed: model profiles. `mode` is "plan" or "act".
 message ModelProfilesRequest {
   string mode = 1;
+  // Cline Cubed: the chat asking. With one, the profile named active is that chat's own for the
+  // mode, when it has one.
+  optional string session_id = 2;
 }
 message SaveModelProfileRequest {
   string name = 1;
@@ -87,6 +92,14 @@ message SaveModelProfileRequest {
 message ModelProfileNameRequest {
   string name = 1;
   string mode = 2;
+  // Cline Cubed: for a switch, the chat to switch; only that chat changes. Absent: the default,
+  // which is the shared setup.
+  optional string session_id = 3;
+}
+message ChatProfileEffortRequest {
+  string session_id = 1;
+  string mode = 2;
+  string effort = 3;
 }
 message RenameModelProfileRequest {
   string old_name = 1;
@@ -97,6 +110,12 @@ message ModelProfileSummary {
   string name = 1;
   string provider_id = 2;
   string model_id = 3;
+  // The profile's reasoning effort, "" for none.
+  string reasoning_effort = 4;
+  // Cline Cubed: the effort levels the profile's model takes; empty when it takes none.
+  repeated string effort_levels = 5;
+  // Cline Cubed: whether the profile's model sees images, as a chat on the profile runs it.
+  bool supports_images = 6;
 }
 message ModelProfilesResponse {
   repeated ModelProfileSummary profiles = 1;
@@ -106,6 +125,10 @@ message ModelProfilesResponse {
   bool active_edited = 3;
   bool name_exists = 4;
   string error = 5;
+  // Cline Cubed: the default's profile for the mode, "" for none; and whether the profile named
+  // active is the asking chat's own, not the default.
+  string default_name = 6;
+  bool active_is_chats_own = 7;
 }
 
 // List of VS Code LM models

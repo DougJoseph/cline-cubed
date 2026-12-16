@@ -9,6 +9,8 @@
 
 import { type ApiHandler, createHandler, type ProviderConfig } from "@cline/llms"
 import type { ApiConfiguration } from "@shared/api"
+import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
+import type { ModelProfile } from "@shared/model-profiles"
 import type { Mode } from "@shared/storage/types"
 import { reasoningEffortFromThinkingBudget } from "@shared/utils/reasoning-support"
 import { fetch } from "@/shared/net"
@@ -107,6 +109,44 @@ export function buildSdkProviderConfig(
 		return { ...base, reasoningEffort: budgetEffort }
 	}
 	return base
+}
+
+/**
+ * Cline Cubed: the provider config for a chat on its own profile: the profile's provider, model, base URL
+ * and effort, with the key saved for its provider. The base URL is the profile's even when it has none,
+ * so the shared setup's base URL for that provider is never used in its place.
+ */
+export function buildProfileProviderConfig(
+	configuration: ApiConfiguration,
+	mode: Mode,
+	profile: ModelProfile,
+	options?: BuildApiHandlerOptions,
+): ProviderConfig {
+	const providerId = toLegacyApiProvider(profile.providerId)
+	const forProfile: ApiConfiguration =
+		mode === "plan"
+			? {
+					...configuration,
+					planModeApiProvider: providerId as ApiConfiguration["planModeApiProvider"],
+					planModeReasoningEffort: profile.reasoningEffort,
+					planModeThinkingBudgetTokens: profile.thinkingBudgetTokens,
+				}
+			: {
+					...configuration,
+					actModeApiProvider: providerId as ApiConfiguration["actModeApiProvider"],
+					actModeReasoningEffort: profile.reasoningEffort,
+					actModeThinkingBudgetTokens: profile.thinkingBudgetTokens,
+				}
+	return { ...buildSdkProviderConfig(forProfile, mode, options), modelId: profile.modelId, baseUrl: profile.baseUrl }
+}
+
+/** Cline Cubed: an `ApiHandler` for a chat on its own profile (see `buildProfileProviderConfig`). */
+export function buildProfileApiHandler(configuration: ApiConfiguration, mode: Mode, profile: ModelProfile): ApiHandler {
+	const providerConfig = buildProfileProviderConfig(configuration, mode, profile)
+	const handler = createHandler(providerConfig)
+	const getModel = handler.getModel.bind(handler)
+	handler.getModel = () => ({ ...getModel(), providerId: providerConfig.providerId })
+	return handler
 }
 
 /**

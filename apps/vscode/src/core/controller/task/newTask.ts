@@ -79,18 +79,26 @@ export async function newTask(controller: Controller, request: NewTaskRequest): 
 		text: request.text,
 		images: request.images,
 	}
+	// Cline Cubed: the profile chosen in this chat's tab before its first message, if any.
+	const chosenProfileName = request.chatProfile?.trim()
+	const chosenProfile = chosenProfileName
+		? { name: chosenProfileName, effort: request.chatProfileEffort?.trim() || undefined }
+		: undefined
 	try {
+		// The chat about to start: the mode its panel chose, else the mode a new chat starts with.
+		const startMode =
+			filteredTaskSettings.mode === "plan" || filteredTaskSettings.mode === "act"
+				? filteredTaskSettings.mode
+				: controller.getNewChatModeState().mode
 		intercepted = await interceptImagesForNonVisionModel({
 			text: request.text,
 			images: request.images,
 			apiConfiguration: controller.stateManager.getApiConfiguration(),
 			providerConfigStore: controller.getProviderConfigStore(),
-			// The chat about to start: the mode its panel chose, else the mode a new chat starts with.
-			mode:
-				filteredTaskSettings.mode === "plan" || filteredTaskSettings.mode === "act"
-					? filteredTaskSettings.mode
-					: controller.getNewChatModeState().mode,
+			mode: startMode,
 			debugEnabled: controller.stateManager.getGlobalSettingsKey("debugLoggingEnabled"),
+			// The profile the chat is about to start on decides whether its images are bridged.
+			profile: (await controller.startChatProfiles(startMode, chosenProfile)).profile,
 		})
 	} catch (error) {
 		Logger.warn("Image bridge interception skipped:", error)
@@ -100,7 +108,14 @@ export async function newTask(controller: Controller, request: NewTaskRequest): 
 	// now, guarded by the run number captured before initTask — if another submission has begun in
 	// the meantime, this claim is stale and is ignored rather than relabelling someone else's lines.
 	const bridgeSubmission = currentBridgeSubmission()
-	const taskId = await controller.initTask(intercepted.text, intercepted.images, request.files, undefined, filteredTaskSettings)
+	const taskId = await controller.initTask(
+		intercepted.text,
+		intercepted.images,
+		request.files,
+		undefined,
+		filteredTaskSettings,
+		chosenProfile,
+	)
 	if (taskId) {
 		attachBridgeSubmissionToSession(taskId, bridgeSubmission)
 	}

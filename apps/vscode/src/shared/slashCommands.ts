@@ -12,7 +12,7 @@ export const BASE_SLASH_COMMANDS: SlashCommand[] = [
 	// runs the condense RPC (see useMessageHandlers.handleSendMessage).
 	{
 		name: "newtask",
-		description: "Condenses the current task and continues with a fresh context window",
+		description: "Alias for /compact: condenses this chat and continues in it",
 		section: "default",
 		cliCompatible: true,
 	},
@@ -41,9 +41,36 @@ export const BASE_SLASH_COMMANDS: SlashCommand[] = [
 
 // VS Code-only slash commands
 export const VSCODE_ONLY_COMMANDS: SlashCommand[] = [
+	// `/new` and `/delete` are caught in the webview (useMessageHandlers.handleSendMessage) and
+	// never reach the model.
+	{
+		name: "new",
+		description: "Starts a new chat",
+		section: "default",
+		cliCompatible: false,
+	},
+	{
+		name: "delete",
+		description: "Deletes this chat and starts a new one",
+		section: "default",
+		cliCompatible: false,
+	},
 	{
 		name: "remote-control",
 		description: "Shares this chat with your devices, or stops sharing it",
+		section: "default",
+		cliCompatible: false,
+	},
+	// `/notify` and `/notifications` are caught in the webview and never reach the model.
+	{
+		name: "notify",
+		description: "Turns Notify me on or off for every chat",
+		section: "default",
+		cliCompatible: false,
+	},
+	{
+		name: "notifications",
+		description: "Alias for /notify",
 		section: "default",
 		cliCompatible: false,
 	},

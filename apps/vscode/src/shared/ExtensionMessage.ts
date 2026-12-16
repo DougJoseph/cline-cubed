@@ -14,6 +14,7 @@ import { ClineRulesToggles } from "./cline-rules"
 import { HistoryItem } from "./HistoryItem"
 import { McpDisplayMode } from "./McpDisplayMode"
 import { ClineMessageModelInfo } from "./messages"
+import type { ChatProfileView } from "./model-profiles"
 import { OnboardingModelGroup } from "./proto/cline/state"
 import { Mode, NewChatLocation } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
@@ -136,6 +137,11 @@ export interface ExtensionState {
 	mode: Mode
 	/** Cline Cubed: the mode a new chat starts with — the one most recently chosen in any chat. */
 	chatModeDefault?: ChatModeState
+	/**
+	 * Cline Cubed: the own profile of the chat this snapshot is for, in the chat's current mode: its
+	 * name, model and effort. Absent for a chat that follows the default, and when there is no chat.
+	 */
+	chatProfile?: ChatProfileView
 	clineMessages: ClineMessage[]
 	/** Cline Cubed: set on a snapshot for a chat whose conversation is being LOADED (a restore
 	 *  after reload, or a slow open from History). Such a snapshot OMITS the conversation
@@ -210,6 +216,8 @@ export interface ExtensionState {
 	imagesPerImageDecodedLimitMb?: number
 	imageDescriber?: "imageModeFirst" | "mainModelFirst"
 	earlierImages?: "pictures" | "descriptions"
+	/** Cline Cubed: how a command row shows: Folded (the default), Preview or Full. */
+	commandRows?: "folded" | "preview" | "full"
 	/**
 	 * Cline Cubed: the retained image-bridge interception runs, oldest first — each run's lines and
 	 * when it started.
@@ -365,6 +373,12 @@ export interface ClineMessage {
 	 * gave when it paired; absent for a message typed in VS Code. Saved with the chat, as `createdAt` is.
 	 */
 	sentFrom?: string
+	/**
+	 * Cline Cubed: the model's plain-language line for a tool call, from the call's `description`
+	 * (`call_summary` on an MCP call), shown in place of the row's fixed header. Absent when the
+	 * model gave none.
+	 */
+	toolSummary?: string
 	conversationHistoryIndex?: number
 	conversationHistoryDeletedRange?: [number, number] // for when conversation history is truncated for API requests
 	modelInfo?: ClineMessageModelInfo

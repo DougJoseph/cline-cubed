@@ -2,9 +2,10 @@ import { join } from "node:path"
 import type { CoreSessionConfig } from "@cline/core"
 import { createTool } from "@cline/shared"
 import { resolveSessionDataDir } from "@cline/shared/storage"
+import type { ModelProfile } from "@shared/model-profiles"
 import type { Mode } from "@shared/storage/types"
 import { bridgeImage } from "@/core/bridge/imageBridge"
-import { activeModelImageSupport, resolveImageModeBridge } from "@/core/bridge/interceptImages"
+import { activeModelImageSupport, profileImageSupport, resolveImageModeBridge } from "@/core/bridge/interceptImages"
 import { resolveActiveModelIdFromApiConfiguration } from "@/core/controller/models/taskApiModel"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
@@ -19,7 +20,7 @@ import {
 	imageLimitsFromMegabytes,
 } from "./image-descriptions"
 import type { ProviderConfigStore } from "./model-catalog/contracts"
-import { buildApiHandler } from "./sdk-api-handler"
+import { buildApiHandler, buildProfileApiHandler } from "./sdk-api-handler"
 
 interface ImageBlock {
 	type: "image"
@@ -94,12 +95,20 @@ export function describesInReplyNow(
 	stateManager: StateManager,
 	providerConfigStore?: ProviderConfigStore,
 	mode: Mode = currentMode(stateManager),
+	/** Cline Cubed: the chat's own profile for the mode; its image settings and its model then apply. */
+	profile?: ModelProfile,
 ): boolean {
 	return mainModelDescribesInReply({
-		earlierImages: stateManager.getGlobalSettingsKey("earlierImages") ?? "pictures",
-		order: stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst",
+		earlierImages: profile
+			? profile.images.earlierImages
+			: (stateManager.getGlobalSettingsKey("earlierImages") ?? "pictures"),
+		order: profile
+			? profile.images.imageDescriber
+			: (stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst"),
 		imageModeSet: resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore) !== undefined,
-		mainModelSeesImages: activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, mode),
+		mainModelSeesImages: profile
+			? profileImageSupport(profile)
+			: activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, mode),
 	})
 }
 
@@ -110,6 +119,11 @@ export interface ImageDescriptionsExtensionOptions {
 	emitNotice: (text: string, sessionId: string | undefined) => void
 	/** Cline Cubed: Plan or Act for the chat this session belongs to (each chat has its own). */
 	mode?: Mode
+	/**
+	 * Cline Cubed: the profile the chat's session was built from, when the chat has its own. Its image
+	 * settings and its model's Supports Images then apply to this chat, not the shared setup's.
+	 */
+	profile?: ModelProfile
 }
 
 /** The stored mode; used where no chat's own mode was given. */
@@ -121,8 +135,18 @@ function currentMode(stateManager: StateManager): Mode {
  * The separate describing request to the main model, now used only for an image that cannot go to
  * it as a picture (over the limits). Cline Cubed: it follows the main model's own reasoning setting.
  */
-async function describeWithMainModel(stateManager: StateManager, mode: Mode, image: ImageBlock): Promise<string> {
-	const handler = buildApiHandler(stateManager.getApiConfiguration(), mode)
+/**
+ * Asks the chat's main model to describe a picture: the chat's own profile's model when it has one,
+ * else the shared setup's.
+ */
+export async function describeWithMainModel(
+	stateManager: StateManager,
+	mode: Mode,
+	image: ImageBlock,
+	profile: ModelProfile | undefined,
+): Promise<string> {
+	const configuration = stateManager.getApiConfiguration()
+	const handler = profile ? buildProfileApiHandler(configuration, mode, profile) : buildApiHandler(configuration, mode)
 	let answer = ""
 	let failure: string | undefined
 	for await (const chunk of handler.createMessage(CARRIED_IMAGE_DESCRIPTION_PROMPT, [
@@ -151,16 +175,23 @@ async function describeWithMainModel(stateManager: StateManager, mode: Mode, ima
 export function createImageDescriptionsExtension(
 	options: ImageDescriptionsExtensionOptions,
 ): NonNullable<CoreSessionConfig["extensions"]>[number] {
-	const { stateManager, providerConfigStore } = options
+	const { stateManager, providerConfigStore, profile } = options
 	const chatMode = (): Mode => options.mode ?? currentMode(stateManager)
 	let descriptions: ImageDescriptions | undefined
+	const mainModelName = (): string =>
+		profile
+			? profile.modelId
+			: (resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), chatMode()) ?? "unknown")
 
 	const describe = createImageDescriber({
-		order: () => stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst",
+		order: () =>
+			profile ? profile.images.imageDescriber : (stateManager.getGlobalSettingsKey("imageDescriber") ?? "imageModeFirst"),
 		imageMode: () => resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore),
-		mainModelSeesImages: () => activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, chatMode()),
-		mainModelName: () =>
-			resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), chatMode()) ?? "unknown",
+		mainModelSeesImages: () =>
+			profile
+				? profileImageSupport(profile)
+				: activeModelImageSupport(stateManager.getApiConfiguration(), providerConfigStore, chatMode()),
+		mainModelName,
 		describeWithImageMode: async (image) => {
 			const imageMode = resolveImageModeBridge(stateManager.getApiConfiguration(), providerConfigStore)
 			if (!imageMode) {
@@ -173,10 +204,10 @@ export function createImageDescriptionsExtension(
 				prompt: CARRIED_IMAGE_DESCRIPTION_PROMPT,
 			})
 		},
-		describeWithMainModel: (image) => describeWithMainModel(stateManager, chatMode(), image),
+		describeWithMainModel: (image) => describeWithMainModel(stateManager, chatMode(), image, profile),
 	})
 
-	const describesInReply = (): boolean => describesInReplyNow(stateManager, providerConfigStore, chatMode())
+	const describesInReply = (): boolean => describesInReplyNow(stateManager, providerConfigStore, chatMode(), profile)
 
 	return {
 		name: "cline-image-descriptions",
@@ -187,9 +218,7 @@ export function createImageDescriptionsExtension(
 				if (describesInReply()) {
 					const found = extractImageDescriptions(result.outputText ?? "")
 					if (found.size > 0) {
-						const name =
-							resolveActiveModelIdFromApiConfiguration(stateManager.getApiConfiguration(), chatMode()) ?? "unknown"
-						descriptions?.applyReplyDescriptions(found, `the main model (${name})`)
+						descriptions?.applyReplyDescriptions(found, `the main model (${mainModelName()})`)
 					}
 				}
 				// Started, not awaited: the next message should not wait for the describing.
@@ -203,12 +232,21 @@ export function createImageDescriptionsExtension(
 					? join(resolveSessionDataDir(), sessionId, `${sessionId}.image-descriptions.json`)
 					: undefined,
 				limits: () =>
-					imageLimitsFromMegabytes({
-						total: stateManager.getGlobalSettingsKey("imagesTotalLimitMb") ?? 8,
-						perImageEncoded: stateManager.getGlobalSettingsKey("imagesPerImageLimitMb") ?? 5,
-						perImageDecoded: stateManager.getGlobalSettingsKey("imagesPerImageDecodedLimitMb") ?? 6,
-					}),
-				earlierImages: () => stateManager.getGlobalSettingsKey("earlierImages") ?? "pictures",
+					imageLimitsFromMegabytes(
+						profile
+							? {
+									total: profile.images.imagesTotalLimitMb,
+									perImageEncoded: profile.images.imagesPerImageLimitMb,
+									perImageDecoded: profile.images.imagesPerImageDecodedLimitMb,
+								}
+							: {
+									total: stateManager.getGlobalSettingsKey("imagesTotalLimitMb") ?? 8,
+									perImageEncoded: stateManager.getGlobalSettingsKey("imagesPerImageLimitMb") ?? 5,
+									perImageDecoded: stateManager.getGlobalSettingsKey("imagesPerImageDecodedLimitMb") ?? 6,
+								},
+					),
+				earlierImages: () =>
+					profile ? profile.images.earlierImages : (stateManager.getGlobalSettingsKey("earlierImages") ?? "pictures"),
 				describe,
 				describesInReply,
 				notify: (text) => options.emitNotice(text, sessionId),

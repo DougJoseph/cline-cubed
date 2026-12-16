@@ -96,6 +96,9 @@ export const GlobalSettingsSchema = z
 			.optional()
 			.catch(undefined),
 		remoteSharedChats: GlobalSettingsStringListSchema.optional(),
+		// LOCAL PATCH (2026-12-16): the key pair Cline Cubed signs web push notices with (VAPID), made once.
+		relayPushPublicKey: z.string().optional().catch(undefined),
+		relayPushPrivateKey: z.string().optional().catch(undefined),
 		relayPollIntervalMs: z
 			.number()
 			.int()
@@ -125,6 +128,8 @@ export const GlobalSettingsSchema = z
 			relayComputerName?: string;
 			relayComputerIcon?: RelayComputerIcon;
 			remoteSharedChats?: string[];
+			relayPushPublicKey?: string;
+			relayPushPrivateKey?: string;
 			relayPollIntervalMs?: number;
 		} = {
 			autoUpdateEnabled: settings.autoUpdateEnabled,
@@ -177,6 +182,14 @@ export const GlobalSettingsSchema = z
 		}
 		if (settings.relayComputerIcon) {
 			normalized.relayComputerIcon = settings.relayComputerIcon;
+		}
+		// LOCAL PATCH (2026-12-16): the web push key pair is kept only whole.
+		if (
+			settings.relayPushPublicKey?.trim() &&
+			settings.relayPushPrivateKey?.trim()
+		) {
+			normalized.relayPushPublicKey = settings.relayPushPublicKey.trim();
+			normalized.relayPushPrivateKey = settings.relayPushPrivateKey.trim();
 		}
 		if (settings.remoteSharedChats?.length) {
 			normalized.remoteSharedChats = settings.remoteSharedChats;
@@ -463,6 +476,42 @@ export function setRelaySettingsGlobally(
 		options,
 	);
 	return next;
+}
+
+/**
+ * LOCAL PATCH (2026-12-16): the key pair Cline Cubed signs web push notices to paired phones with
+ * (VAPID, RFC 8292), as base64url: the public key's 65 uncompressed bytes and the private key's 32.
+ * Kept in this file, which is written readable by its owner only, beside the relay key.
+ */
+export interface RelayPushKeys {
+	publicKey: string;
+	privateKey: string;
+}
+
+/** The stored web push key pair, or undefined when none has been made. */
+export function readRelayPushKeysGlobally(): RelayPushKeys | undefined {
+	const settings = readGlobalSettings();
+	return settings.relayPushPublicKey && settings.relayPushPrivateKey
+		? {
+				publicKey: settings.relayPushPublicKey,
+				privateKey: settings.relayPushPrivateKey,
+			}
+		: undefined;
+}
+
+/** Stores the web push key pair, keeping every other setting. */
+export function setRelayPushKeysGlobally(
+	keys: RelayPushKeys,
+	options: WriteGlobalSettingsOptions = {},
+): void {
+	writeGlobalSettings(
+		{
+			...readGlobalSettings(),
+			relayPushPublicKey: keys.publicKey,
+			relayPushPrivateKey: keys.privateKey,
+		},
+		options,
+	);
 }
 
 export function readCompactionStrategyGlobally(): GlobalCompactionStrategy {

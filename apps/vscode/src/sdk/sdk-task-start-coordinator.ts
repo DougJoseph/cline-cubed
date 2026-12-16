@@ -4,12 +4,14 @@ import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
 import type { ChatModeState } from "@shared/chat-modes"
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
+import type { ModelProfile } from "@shared/model-profiles"
 import type { Settings } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
 import { autoNameChatInBackground } from "@/core/chat-naming/autoNameChat"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import { isDirectory } from "@/utils/fs"
+import type { ChatProfileNames } from "./chat-profile-record"
 import { NO_MODEL_SELECTED_ID } from "./model-catalog/stored-mode-model"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailureTelemetry } from "./provider-failure-telemetry"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
@@ -59,8 +61,13 @@ export interface SdkTaskStartCoordinatorOptions {
 	createTempSessionHost: () => Promise<SdkSessionHost>
 	loadInitialMessages: (reader: SdkSessionHost, taskId: string) => Promise<unknown[] | undefined>
 	resolveContextMentions: (text: string) => Promise<string>
-	isClineManagedProviderActive: () => boolean
-	emitClineAuthError: (task?: string) => void
+	/** Cline Cubed: whether the named chat runs on a provider that uses Cline account sign-in. */
+	isClineManagedProviderForChat: (sessionId?: string) => boolean
+	/**
+	 * Writes the "Sign in to Cline" rows. Cline Cubed: `sessionId` names the chat they belong to; a new
+	 * chat's first message has none yet.
+	 */
+	emitClineAuthError: (task?: string, sessionId?: string) => void
 	captureProviderApiError?: (event: ProviderFailureTelemetry) => void
 	postStateToWebview: () => Promise<void>
 	/**
@@ -85,6 +92,16 @@ export interface SdkTaskStartCoordinatorOptions {
 	newChatModeState?: (taskSettings?: Partial<Settings>) => ChatModeState
 	holdChatMode?: (sessionId: string, state: ChatModeState) => void
 	persistChatMode?: (sessionId: string) => void
+	/**
+	 * Cline Cubed: the profiles a new chat starts with, and the profile its first session is built
+	 * from: the one its tab chose, else the default's when the default matches a saved profile.
+	 */
+	startChatProfiles?: (
+		mode: Mode,
+		chosen: { name: string; effort?: string } | undefined,
+	) => Promise<{ names: ChatProfileNames; profile?: ModelProfile }>
+	holdChatProfiles?: (sessionId: string, names: ChatProfileNames) => void
+	persistChatProfiles?: (sessionId: string) => void
 	loadChatMode?: (sessionId: string) => Promise<Mode>
 	/**
 	 * Cline Cubed: store a name generated from a brand-new chat's first prompt — through the
@@ -103,6 +120,7 @@ export class SdkTaskStartCoordinator {
 		files?: string[],
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
+		chosenProfile?: { name: string; effort?: string },
 	): Promise<string | undefined> {
 		Logger.log(`[SdkController] initTask called: "${prompt?.substring(0, 50)}"`)
 		let taskSessionId: string | undefined
@@ -118,6 +136,8 @@ export class SdkTaskStartCoordinator {
 			const chatModeState = this.options.newChatModeState?.(taskSettings)
 			const mode = chatModeState?.mode ?? this.getCurrentMode()
 			Logger.log(`[SdkController] Building session config: mode=${mode}, cwd=${cwd}`)
+			// Cline Cubed: a brand new chat starts on the profile its tab chose, else the default's.
+			const startProfiles = historyItem ? undefined : await this.options.startChatProfiles?.(mode, chosenProfile)
 			const config = await this.options.sessionConfigBuilder.build({
 				prompt,
 				images,
@@ -126,6 +146,7 @@ export class SdkTaskStartCoordinator {
 				taskSettings,
 				cwd,
 				mode,
+				...(startProfiles?.profile ? { profile: startProfiles.profile } : {}),
 			})
 			providerId = config.providerId
 			modelId = config.modelId
@@ -151,6 +172,9 @@ export class SdkTaskStartCoordinator {
 			this.options.setTurnPhase?.("streaming", undefined, taskSessionId)
 			if (chatModeState) {
 				this.options.holdChatMode?.(taskSessionId, chatModeState)
+			}
+			if (startProfiles) {
+				this.options.holdChatProfiles?.(taskSessionId, startProfiles.names)
 			}
 			const configWithSessionId = {
 				...config,
@@ -202,6 +226,7 @@ export class SdkTaskStartCoordinator {
 			)
 			await this.options.taskHistory.updateTaskHistoryItem(newHistoryItem)
 			this.options.persistChatMode?.(taskSessionId)
+			this.options.persistChatProfiles?.(taskSessionId)
 			await this.options.postStateToWebview()
 
 			if (prompt?.trim() || images?.length || files?.length) {
@@ -280,6 +305,8 @@ export class SdkTaskStartCoordinator {
 			const config = await this.options.sessionConfigBuilder.build({
 				cwd,
 				mode: resumeMode,
+				// Cline Cubed: the chat reopens on its own profile.
+				sessionId: taskId,
 			})
 
 			const tempManager = await this.options.createTempSessionHost()
@@ -427,13 +454,13 @@ export class SdkTaskStartCoordinator {
 
 		const reinitErrorMsg = error instanceof Error ? error.message : String(error)
 		const isClineAuthReinit =
-			this.options.isClineManagedProviderActive() &&
+			this.options.isClineManagedProviderForChat(taskId) &&
 			(reinitErrorMsg.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
 				reinitErrorMsg.toLowerCase().includes("missing api key") ||
 				reinitErrorMsg.toLowerCase().includes("unauthorized"))
 
 		if (isClineAuthReinit) {
-			this.options.emitClineAuthError()
+			this.options.emitClineAuthError(undefined, taskId)
 			return
 		}
 

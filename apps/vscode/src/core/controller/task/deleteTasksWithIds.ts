@@ -15,15 +15,26 @@ export async function deleteTasksWithIds(controller: Controller, request: String
 	if (!request.value || request.value.length === 0) {
 		throw new Error("Missing task IDs")
 	}
+	await confirmAndDeleteChats(controller, request.value)
+	return Empty.create()
+}
 
+/** The longest chat name the delete question shows before shortening it. */
+const NAME_IN_QUESTION_MAX = 60
+
+/**
+ * Asks once, in a modal, and deletes the chats on Delete. The trash button and `/delete` both come
+ * here, so a chat is never confirmed twice and both name it the same way.
+ */
+export async function confirmAndDeleteChats(controller: Controller, ids: string[]): Promise<void> {
 	// Cline Cubed: the confirmation names its blast radius. A chat being deleted may be OPEN
 	// (its surface will step back to the Home) and may be RUNNING mid-turn (its run will be
 	// stopped) — the user is deciding about live work, not only about a history record.
-	const liveIds = new Set(controller.liveSessionIds())
-	const openCount = request.value.filter((id) => chatSurfaceForSession(id) !== undefined).length
-	const runningCount = request.value.filter((id) => liveIds.has(id)).length
+	// Running means a turn is in progress. A chat loaded in memory but idle is open, not running.
+	const openCount = ids.filter((id) => chatSurfaceForSession(id) !== undefined).length
+	const runningCount = ids.filter((id) => controller.isSessionRunning(id)).length
 
-	const taskCount = request.value.length
+	const taskCount = ids.length
 	let impact = ""
 	if (taskCount === 1) {
 		if (openCount > 0 && runningCount > 0) {
@@ -43,9 +54,20 @@ export async function deleteTasksWithIds(controller: Controller, request: String
 		}
 		impact = ` Of these chats, ${parts.join("; ")}.`
 	}
+	// One chat is asked about by its shown name, so the question says which chat goes.
+	let name = ""
+	if (taskCount === 1) {
+		const named = await controller.getRemoteChatName(ids[0]).catch(() => undefined)
+		name = named?.title.trim().replace(/\s+/g, " ") ?? ""
+		if (name.length > NAME_IN_QUESTION_MAX) {
+			name = `${name.slice(0, NAME_IN_QUESTION_MAX - 1)}…`
+		}
+	}
 	const message =
 		taskCount === 1
-			? `Are you sure you want to delete this chat? This action cannot be undone.${impact}`
+			? name
+				? `Delete '${name}'? This action cannot be undone.${impact}`
+				: `Are you sure you want to delete this chat? This action cannot be undone.${impact}`
 			: `Are you sure you want to delete these ${taskCount} chats? This action cannot be undone.${impact}`
 
 	const userChoice = await HostProvider.window.showMessage({
@@ -55,14 +77,12 @@ export async function deleteTasksWithIds(controller: Controller, request: String
 	})
 
 	if (userChoice.selectedOption !== "Delete") {
-		return Empty.create()
+		return
 	}
 
-	for (const id of request.value) {
+	for (const id of ids) {
 		await deleteTaskWithId(controller, id)
 	}
-
-	return Empty.create()
 }
 
 /**
@@ -85,8 +105,7 @@ async function deleteTaskWithId(controller: Controller, id: string): Promise<voi
 	//    nothing. Never the focused session: only the one being deleted.
 	await controller.closeSession(id, { awaitStop: true })
 
-	// 3. Remove task from state FIRST — this updates the in-memory cache
-	// immediately so the next postStateToWebview() sends the updated list.
+	// 3. Remove the chat's records, before the state post below reads the history again.
 	await controller.deleteTaskFromState(id)
 
 	// 4. Always update webview state so the history list and recents refresh

@@ -4,7 +4,7 @@ import { State } from "@shared/proto/cline/state"
 import { telemetryService } from "@/services/telemetry"
 import { ExtensionState } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
-import { sessionForStream } from "../chat-surfaces"
+import { sessionForStream, surfaceForStream } from "../chat-surfaces"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
 
@@ -211,11 +211,35 @@ export async function sendStateUpdate(
 		// FIRE-AND-FORGET: do not await delivery to the webview (it may be hidden/reloaded/closed
 		// and postMessage can hang or resolve false). The webview reconciles convergently from
 		// whatever state snapshots it receives, gated by stateVersion/epoch.
+		const surfaceId = surfaceForStream(responseStream)
 		responseStream({ stateJson: payload }, false).catch((error) => {
 			Logger.error("Error sending state update:", error)
+			// Cline Cubed: the error above often prints as `{}`, which names nothing. With debug
+			// logging on, say which subscription the failed send was for and what was thrown.
+			Logger.debug(
+				`[state] send failed: surface ${surfaceId ?? "(none)"}, showing ${surfaceSession === null ? "the new-chat home" : (surfaceSession ?? "(no surface identity)")}, update for ${sessionId ?? "(no chat)"}, still subscribed ${activeStateSubscriptions.has(responseStream)}: ${describeThrown(error)}`,
+			)
 			activeStateSubscriptions.delete(responseStream)
 		})
 	}
+}
+
+/** What was thrown, in one line: its kind, name, message, own keys and the top of its stack. */
+function describeThrown(thrown: unknown): string {
+	const kind = Object.prototype.toString.call(thrown)
+	if (thrown === null || typeof thrown !== "object") {
+		return `${kind} ${String(thrown)}`
+	}
+	const value = thrown as { name?: unknown; message?: unknown; stack?: unknown; constructor?: { name?: string } }
+	const stack =
+		typeof value.stack === "string"
+			? value.stack
+					.split("\n")
+					.slice(1, 4)
+					.map((line) => line.trim())
+					.join(" | ")
+			: "(no stack)"
+	return `${kind} constructor=${value.constructor?.name ?? "?"} name=${String(value.name)} message=${JSON.stringify(String(value.message ?? ""))} keys=${JSON.stringify(Object.getOwnPropertyNames(thrown))} stack: ${stack}`
 }
 
 function recordStateSizeTelemetry(sizeBytes: number): void {

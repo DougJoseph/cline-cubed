@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { buildSdkProviderConfig } from "./sdk-api-handler"
+import { buildProfileProviderConfig, buildSdkProviderConfig } from "./sdk-api-handler"
 
 const mocks = vi.hoisted(() => {
 	const providerSettingsManager = {
@@ -127,5 +127,46 @@ describe("buildSdkProviderConfig", () => {
 
 		expect(providerConfig.providerId).toBe("ollama")
 		expect("timeoutMs" in providerConfig).toBe(false)
+	})
+})
+
+describe("buildProfileProviderConfig", () => {
+	const shared = {
+		actModeApiProvider: "deepseek",
+		actModeApiModelId: "deepseek-v4-flash",
+		actModeReasoningEffort: "low",
+		deepSeekApiKey: "deepseek-key",
+		openAiApiKey: "local-key",
+		openAiBaseUrl: "http://shared.example/v1",
+	} as never
+	const profile = {
+		name: "Local Qwen",
+		providerId: "openai",
+		baseUrl: "http://profile.example/v1",
+		modelId: "qwen-local",
+		reasoningEffort: "high",
+		images: {
+			imagesTotalLimitMb: 10,
+			imagesPerImageLimitMb: 5,
+			imagesPerImageDecodedLimitMb: 20,
+			imageDescriber: "mainModelFirst" as const,
+			earlierImages: "descriptions" as const,
+		},
+		savedAt: 1,
+	}
+
+	it("connects with the profile's provider, model, base URL and effort, and the key saved for its provider", () => {
+		expect(buildProfileProviderConfig(shared, "act", profile)).toMatchObject({
+			providerId: "openai-compatible",
+			modelId: "qwen-local",
+			baseUrl: "http://profile.example/v1",
+			apiKey: "local-key",
+			reasoningEffort: "high",
+		})
+	})
+
+	it("keeps a profile's empty base URL empty, never the shared setup's", () => {
+		const { baseUrl: _b, ...bare } = profile
+		expect(buildProfileProviderConfig(shared, "act", bare).baseUrl).toBeUndefined()
 	})
 })

@@ -219,7 +219,7 @@ export class SdkCompactionCoordinator {
 
 		const cwd = await this.options.getWorkspaceRoot()
 		const mode = this.getCurrentMode(sessionId)
-		const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
+		const config = await this.options.sessionConfigBuilder.build({ cwd, mode, sessionId })
 		if (config.modelId === NO_MODEL_SELECTED_ID) {
 			this.emitInfo("No model is selected, so this chat cannot be compacted. Select one in Settings.", sessionId)
 			await this.options.postStateToWebview()

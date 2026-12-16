@@ -140,6 +140,8 @@ describe.skipIf(!hasPhp)("relay index.php under PHP", () => {
 			"table",
 			"stores",
 			"rights",
+			"asset-types-by-name",
+			"labelled-headers",
 		])
 		// What a table's rules may say, so Cline Cubed knows what this relay understands.
 		assert.deepEqual(health.body.stores, {
@@ -735,6 +737,48 @@ describe.skipIf(!hasPhp)("relay index.php under PHP", () => {
 		assert.equal((await raw("asset/app.js")).status, 404)
 	})
 
+	it("takes an asset's type from its name when none is named, and a named type over the name", async () => {
+		const endings: Array<[string, string]> = [
+			["js", "text/javascript"],
+			["css", "text/css"],
+			["json", "application/json"],
+			["webmanifest", "application/manifest+json"],
+			["png", "image/png"],
+			["jpg", "image/jpeg"],
+			["jpeg", "image/jpeg"],
+			["webp", "image/webp"],
+			["svg", "image/svg+xml"],
+			["ico", "image/x-icon"],
+			["woff2", "font/woff2"],
+		]
+		for (const [ending, type] of endings) {
+			const name = `by-name.${ending}`
+			const sent = await raw(`asset/${name}`, { method: "POST", key: true, body: "x" })
+			assert.equal(sent.status, 200, `${name}: ${await sent.clone().text()}`)
+			const served = await raw(`asset/${name}`)
+			assert.equal(served.status, 200, name)
+			assert.equal(served.headers.get("content-type")?.split(";")[0], type, name)
+			assert.equal((await raw(`asset/${name}/remove`, { method: "POST", key: true })).status, 200, name)
+		}
+
+		// A named type wins over the name's ending, as extensions from before this change send it.
+		const named = await raw(`asset/data.js&type=${encodeURIComponent("application/json")}`, {
+			method: "POST",
+			key: true,
+			body: "{}",
+		})
+		assert.equal(named.status, 200, await named.clone().text())
+		assert.equal((await raw("asset/data.js")).headers.get("content-type"), "application/json; charset=utf-8")
+		assert.equal((await raw("asset/data.js/remove", { method: "POST", key: true })).status, 200)
+
+		// No type named and no ending it knows: refused, as before.
+		for (const name of ["page", "page.html", "page.php"]) {
+			const sent = await raw(`asset/${name}`, { method: "POST", key: true, body: "<?php echo 1;" })
+			assert.equal(sent.status, 400, name)
+			assert.equal(((await sent.json()) as { error: string }).error, "invalid_asset_type", name)
+		}
+	})
+
 	it("refuses an asset of a type outside its list, one too large, and one past its count", async () => {
 		for (const type of ["text/html", "application/x-httpd-php", "application/octet-stream"]) {
 			const sent = await raw(`asset/page&type=${encodeURIComponent(type)}`, {
@@ -809,6 +853,43 @@ describe.skipIf(!hasPhp)("relay index.php under PHP", () => {
 		assert.equal(page.headers.get("cache-control"), "no-store")
 		assert.equal(page.headers.get("referrer-policy"), "no-referrer")
 		await call("headers", { method: "POST", key, body: { headers: {} } })
+	})
+
+	it("keeps headers set with a label from being replaced by a write with none, as an extension from before labels sends", async () => {
+		const labelFile = path.join(dataDir, "headers-label.json")
+		try {
+			// No labelled headers held: a write with no label is taken, as before.
+			const old = { "Content-Security-Policy": "default-src 'none'" }
+			const unlabelled = await call("headers", { method: "POST", key, body: { headers: old } })
+			assert.equal(unlabelled.status, 200, JSON.stringify(unlabelled.body))
+			assert.deepEqual(unlabelled.body.headers, old)
+
+			// A labelled write is taken, and its label kept.
+			const newer = { "Content-Security-Policy": "default-src 'none'; worker-src 'self'", "Cache-Control": "no-store" }
+			const labelled = await call("headers", { method: "POST", key, body: { headers: newer, label: "4.1.39+aaaaaaaa+1" } })
+			assert.equal(labelled.status, 200, JSON.stringify(labelled.body))
+			assert.deepEqual(labelled.body.headers, newer)
+			assert.deepEqual(JSON.parse(readFileSync(labelFile, "utf8")), { label: "4.1.39+aaaaaaaa+1" })
+
+			// Then a write with no label is refused, and the page keeps the labelled headers.
+			const refused = await call("headers", { method: "POST", key, body: { headers: old } })
+			assert.equal(refused.status, 409, JSON.stringify(refused.body))
+			assert.equal(refused.body.error, "newer_headers_held")
+			assert.equal(refused.body.label, "4.1.39+aaaaaaaa+1")
+			assert.deepEqual((await call("headers", { key })).body.headers, newer)
+			assert.equal(
+				(await fetch(`${base}/relay/`)).headers.get("content-security-policy"),
+				"default-src 'none'; worker-src 'self'",
+			)
+
+			// A label not shaped like a display label is refused.
+			const bad = await call("headers", { method: "POST", key, body: { headers: newer, label: "<script>" } })
+			assert.equal(bad.status, 400)
+			assert.equal(bad.body.error, "invalid_label")
+		} finally {
+			rmSync(labelFile, { force: true })
+			await call("headers", { method: "POST", key, body: { headers: {} } })
+		}
 	})
 
 	it("reports its server's details to the relay key", async () => {

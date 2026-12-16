@@ -45,6 +45,14 @@ export interface ModelProfilesController extends ProviderCatalogController {
 	/** Rebuilds the open chat's session from the stored setup (SdkController). */
 	rebuildActiveSessionFromSettings?(): void
 	postStateToWebview?(): Promise<void>
+	/** Brings the named chat's own profile names into memory (SdkController). */
+	loadChatProfileNames?(sessionId: string): Promise<ModelProfileActive>
+	/** The named chat's own profile for a mode, or undefined when it follows the default. */
+	getChatProfile?(sessionId: string | undefined, mode: ProfileMode): ModelProfile | undefined
+	/** Sets the named chat's own profile for the modes, and rebuilds that chat alone. */
+	setChatProfile?(sessionId: string, modes: ProfileMode[], name: string): Promise<void>
+	/** A saved profile was saved again, renamed or deleted: the chats on it follow. */
+	handleModelProfileChanged?(name: string): void
 }
 
 export interface ModelProfilesView {
@@ -53,6 +61,10 @@ export interface ModelProfilesView {
 	activeName: string
 	/** Whether the mode's setup has been changed by hand since that profile was chosen or saved. */
 	activeEdited: boolean
+	/** The default's profile for the mode, "" for none. Set when a chat's own profile is the one named active. */
+	defaultName?: string
+	/** Whether the profile named active is the asking chat's own, not the default. */
+	activeIsChatsOwn?: boolean
 }
 
 /** One line naming what a profile holds, for the debug log. Never includes a key: a profile holds none. */
@@ -91,6 +103,14 @@ function normalizeName(raw: string | undefined): string {
 
 function sameName(a: string, b: string): boolean {
 	return a.toLowerCase() === b.toLowerCase()
+}
+
+/** The profile with `name` taken out of the names it had before. */
+function withoutPreviousName(profile: ModelProfile, name: string): ModelProfile {
+	if (!profile.previousNames?.includes(name)) return profile
+	const previousNames = profile.previousNames.filter((n) => n !== name)
+	const { previousNames: _dropped, ...rest } = profile
+	return previousNames.length > 0 ? { ...rest, previousNames } : rest
 }
 
 function definedOnly<T extends object>(value: T): T {
@@ -222,6 +242,44 @@ export function listModelProfiles(controller: ModelProfilesController, mode: Pro
 }
 
 /**
+ * The profiles as one chat sees them: the profile named active is the chat's own for the mode, when it
+ * has one, and is never "edited", because the chat is built from the saved profile. A chat with none
+ * sees the default, as `listModelProfiles` gives it.
+ */
+export async function listModelProfilesForChat(
+	controller: ModelProfilesController,
+	mode: ProfileMode,
+	sessionId: string | undefined,
+): Promise<ModelProfilesView> {
+	const view = listModelProfiles(controller, mode)
+	const defaultName = view.activeName
+	if (!sessionId) return { ...view, defaultName, activeIsChatsOwn: false }
+	await controller.loadChatProfileNames?.(sessionId)
+	const own = controller.getChatProfile?.(sessionId, mode)
+	if (!own) return { ...view, defaultName, activeIsChatsOwn: false }
+	return { profiles: view.profiles, activeName: own.name, activeEdited: false, defaultName, activeIsChatsOwn: true }
+}
+
+/**
+ * Switches one chat to the named profile, for the mode (both modes, when Plan and Act share one
+ * model). Only that chat changes: nothing shared is written, and the default stays as it is.
+ */
+export async function applyModelProfileToChat(
+	controller: ModelProfilesController,
+	rawName: string,
+	mode: ProfileMode,
+	sessionId: string,
+): Promise<ModelProfilesView> {
+	const name = normalizeName(rawName)
+	const profile = readProfiles(controller).find((p) => p.name === name)
+	if (!profile) throw new Error(`No profile is named "${name}".`)
+	if (!controller.setChatProfile) throw new Error("This build cannot switch one chat's profile.")
+	Logger.debug(`[Profiles] switch chat ${sessionId} (${mode}) to "${name}": ${describeProfile(profile)}`)
+	await controller.setChatProfile(sessionId, reachedModes(controller, mode), name)
+	return listModelProfilesForChat(controller, mode, sessionId)
+}
+
+/**
  * Saves the mode's current setup under `name`. A name already in use is replaced only when
  * `replace` is set; otherwise nothing is written and `nameExists` is returned.
  */
@@ -237,9 +295,17 @@ export async function saveModelProfile(
 	if (existing >= 0 && !replace) {
 		return { view: listModelProfiles(controller, mode), nameExists: true }
 	}
-	const profile: ModelProfile = { name, ...captureModelSetup(controller, mode), savedAt: Date.now() }
+	const profile: ModelProfile = {
+		name,
+		...captureModelSetup(controller, mode),
+		savedAt: Date.now(),
+		// A profile saved again under its own name keeps the names it had before.
+		...(existing >= 0 && profiles[existing].previousNames ? { previousNames: profiles[existing].previousNames } : {}),
+	}
 	Logger.debug(`[Profiles] save "${name}" (${mode}${existing >= 0 ? ", replacing" : ""}): ${describeProfile(profile)}`)
-	const next = existing >= 0 ? profiles.map((p, i) => (i === existing ? profile : p)) : [...profiles, profile]
+	// A name in use belongs to the profile saved under it, and to no other profile's past.
+	const others = profiles.map((p) => withoutPreviousName(p, name))
+	const next = existing >= 0 ? others.map((p, i) => (i === existing ? profile : p)) : [...others, profile]
 	const active = { ...readActive(controller) }
 	const previousName = existing >= 0 ? profiles[existing].name : undefined
 	for (const m of ["plan", "act"] as const) {
@@ -248,6 +314,8 @@ export async function saveModelProfile(
 	for (const m of reachedModes(controller, mode)) active[m] = name
 	controller.stateManager.setGlobalStateBatch({ modelProfiles: next, modelProfileActive: active })
 	await controller.stateManager.flushPendingState?.()
+	// A profile saved again under its own name reaches the chats on it.
+	if (existing >= 0) controller.handleModelProfileChanged?.(name)
 	return { view: listModelProfiles(controller, mode), nameExists: false }
 }
 
@@ -341,13 +409,20 @@ export async function renameModelProfile(
 	if (profiles.some((p, i) => i !== index && sameName(p.name, newName))) {
 		return { view: listModelProfiles(controller, mode), nameExists: true }
 	}
-	const next = profiles.map((p, i) => (i === index ? { ...p, name: newName } : p))
+	// The old name is kept on the profile, so a chat that remembers it still finds its profile.
+	const next = profiles.map((p, i) =>
+		i === index
+			? { ...p, name: newName, previousNames: [...(p.previousNames ?? []).filter((n) => n !== newName), oldName] }
+			: withoutPreviousName(p, newName),
+	)
 	const active = { ...readActive(controller) }
 	for (const m of ["plan", "act"] as const) {
 		if (active[m] === oldName) active[m] = newName
 	}
 	controller.stateManager.setGlobalStateBatch({ modelProfiles: next, modelProfileActive: active })
 	await controller.stateManager.flushPendingState?.()
+	// The chats on it take the new name.
+	controller.handleModelProfileChanged?.(oldName)
 	return { view: listModelProfiles(controller, mode), nameExists: false }
 }
 
@@ -368,5 +443,7 @@ export async function deleteModelProfile(
 		modelProfileActive: active,
 	})
 	await controller.stateManager.flushPendingState?.()
+	// The chats on it fall back to the default.
+	controller.handleModelProfileChanged?.(name)
 	return listModelProfiles(controller, mode)
 }

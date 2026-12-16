@@ -407,3 +407,67 @@ describe("interceptImagesForNonVisionModel — provider-scoped credentials", () 
 		expect(result.bridgedCount).toBe(1)
 	})
 })
+
+describe("interceptImagesForNonVisionModel — a chat on its own profile", () => {
+	const profileImages = {
+		imagesTotalLimitMb: 10,
+		imagesPerImageLimitMb: 5,
+		imagesPerImageDecodedLimitMb: 20,
+		imageDescriber: "imageModeFirst" as const,
+		earlierImages: "pictures" as const,
+	}
+	const profile = (supportsVision: boolean) => ({
+		name: "Own",
+		providerId: "openai",
+		modelId: "own-model",
+		overrides: { supportsVision },
+		images: profileImages,
+		savedAt: 1,
+	})
+
+	beforeEach(() => {
+		bridgeImage.mockReset()
+		bridgeImage.mockResolvedValue("a screenshot of a login form")
+	})
+
+	it("sends the image when the chat's profile says Supports Images, though the shared model cannot see it", async () => {
+		const { interceptImagesForNonVisionModel } = await import("./interceptImages")
+		const store = makeStore({
+			"anthropic:act": { modelId: "text-only-model", supportsImages: false },
+			"deepseek:image": { modelId: "deepseek-v4-flash-vision-exp" },
+		})
+
+		const result = await interceptImagesForNonVisionModel({
+			text: "look at this",
+			images: [PNG],
+			apiConfiguration: configuration(),
+			providerConfigStore: store,
+			mode: "act",
+			profile: profile(true),
+		})
+
+		expect(bridgeImage).not.toHaveBeenCalled()
+		expect(result.images).toEqual([PNG])
+	})
+
+	it("describes the image when the chat's profile cannot see images, though the shared model can", async () => {
+		const { interceptImagesForNonVisionModel } = await import("./interceptImages")
+		const store = makeStore({
+			"anthropic:act": { modelId: "claude-sonnet-4.5", supportsImages: true },
+			"deepseek:image": { modelId: "deepseek-v4-flash-vision-exp" },
+		})
+
+		const result = await interceptImagesForNonVisionModel({
+			text: "look at this",
+			images: [PNG],
+			apiConfiguration: configuration(),
+			providerConfigStore: store,
+			mode: "act",
+			profile: profile(false),
+		})
+
+		expect(bridgeImage).toHaveBeenCalledTimes(1)
+		expect(result.images).toEqual([])
+		expect(result.bridgedCount).toBe(1)
+	})
+})

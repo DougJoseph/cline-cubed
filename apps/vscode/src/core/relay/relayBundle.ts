@@ -4,7 +4,7 @@ import path from "node:path"
 import { DISPLAY_SOURCE_TOKEN, INSTALLED_BASE_TOKEN, PAGE_ICON_TOKEN, PAGE_VERSION_TOKEN, RELAY_CHAT_PAGE } from "./relayChatPage"
 
 // The extension's icon, as the Marketplace shows it, so every page the relay draws names what it belongs to.
-const BRAND_ICON_URL = "https://raw.githubusercontent.com/DougJoseph/cline-cubed/main/assets/icons/icon.png"
+export const BRAND_ICON_URL = "https://raw.githubusercontent.com/DougJoseph/cline-cubed/main/assets/icons/icon.png"
 
 // The shell every page of the relay is drawn in: the start of the document, the rest of its head
 // (the theme set before the first paint, and the styles), and its end (the theme button's script).
@@ -158,7 +158,7 @@ const MIN_PHP = '8.1.0';
 // Cline Cubed uses an ability only on a relay that has it.
 const RELAY_ABILITIES = [
 	'server', 'files', 'assets', 'headers', 'page',
-	'devices', 'key', 'check', 'table', 'stores', 'rights',
+	'devices', 'key', 'check', 'table', 'stores', 'rights', 'asset-types-by-name', 'labelled-headers',
 ];
 // Assets Cline Cubed sends beside the chat display code: the size of one, how many, and their types.
 const ASSET_MAX_BYTES = 4_000_000;
@@ -166,6 +166,14 @@ const ASSET_MAX_COUNT = 50;
 const ASSET_TYPES = [
 	'text/javascript', 'text/css', 'application/json', 'application/manifest+json',
 	'image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'image/x-icon', 'font/woff2',
+];
+// An asset's type by the ending of its name, for an upload that does not name its type. Some hosts
+// refuse a request with "javascript" anywhere in its URL, so a script is sent as name.js with no type.
+const ASSET_TYPES_BY_ENDING = [
+	'js' => 'text/javascript', 'css' => 'text/css', 'json' => 'application/json',
+	'webmanifest' => 'application/manifest+json', 'png' => 'image/png', 'jpg' => 'image/jpeg',
+	'jpeg' => 'image/jpeg', 'webp' => 'image/webp', 'svg' => 'image/svg+xml', 'ico' => 'image/x-icon',
+	'woff2' => 'font/woff2',
 ];
 // The response headers Cline Cubed may set on the chat page. No other header can be sent to it.
 const PUSHED_HEADERS = ['Permissions-Policy', 'Content-Security-Policy', 'Cache-Control', 'Referrer-Policy'];
@@ -1232,6 +1240,11 @@ function headersFile() {
 	return dataDir() . '/headers.json';
 }
 
+// The chat display label sent with the headers held, if any. An extension from before labels sends none.
+function headersLabelFile() {
+	return dataDir() . '/headers-label.json';
+}
+
 /** The headers Cline Cubed set for the chat page: only names on the list, only one plain line each. */
 function storedHeaders() {
 	$headers = [];
@@ -1288,8 +1301,14 @@ if (preg_match('#^/asset/([a-z0-9][a-z0-9._-]{0,63})(/remove)?$#', $path, $match
 		send(200, ['ok' => true]);
 	}
 	$type = isset($_GET['type']) && is_string($_GET['type']) ? $_GET['type'] : '';
+	if ($type === '') {
+		// No type named: the ending of the name gives it.
+		$dot = strrpos($name, '.');
+		$ending = $dot === false ? '' : substr($name, $dot + 1);
+		$type = isset(ASSET_TYPES_BY_ENDING[$ending]) ? ASSET_TYPES_BY_ENDING[$ending] : '';
+	}
 	if (!in_array($type, ASSET_TYPES, true)) {
-		send(400, ['error' => 'invalid_asset_type', 'hint' => 'An asset is one of: ' . implode(', ', ASSET_TYPES) . '.']);
+		send(400, ['error' => 'invalid_asset_type', 'hint' => 'An asset is one of: ' . implode(', ', ASSET_TYPES) . '; with no type named, its name ends in one of: .' . implode(', .', array_keys(ASSET_TYPES_BY_ENDING)) . '.']);
 	}
 	$bytes = (string) file_get_contents('php://input');
 	if ($bytes === '' || strlen($bytes) > ASSET_MAX_BYTES) {
@@ -1322,8 +1341,23 @@ if ($path === '/headers') {
 				send(400, ['error' => 'invalid_header', 'header' => (string) $name, 'hint' => 'A header is one of: ' . implode(', ', PUSHED_HEADERS) . ', with one plain line as its value.']);
 			}
 		}
+		$label = isset($body['label']) ? (string) $body['label'] : '';
+		if ($label !== '' && !preg_match('#^[0-9A-Za-z.+-]{1,40}$#', $label)) {
+			send(400, ['error' => 'invalid_label']);
+		}
 		$lock = lockData(headersFile(), true);
+		$held = loadJsonFile(headersLabelFile());
+		$heldLabel = isset($held['label']) && is_string($held['label']) ? $held['label'] : '';
+		// Headers a labelled extension set are not replaced by one from before labels, whose policy can
+		// leave out what the newer page needs.
+		if ($label === '' && $heldLabel !== '') {
+			unlockData($lock);
+			send(409, ['error' => 'newer_headers_held', 'label' => $heldLabel, 'hint' => 'These headers were set by a newer Cline Cubed. Update this Cline Cubed to change them.']);
+		}
 		if (!saveJsonFile(headersFile(), $sent)) {
+			saveFailed();
+		}
+		if ($label !== '' && !saveJsonFile(headersLabelFile(), ['label' => $label])) {
 			saveFailed();
 		}
 		unlockData($lock);

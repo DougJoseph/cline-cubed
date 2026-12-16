@@ -50,6 +50,7 @@ describe("SdkModeCoordinator", () => {
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({
 			cwd: "/workspace",
 			mode: "plan",
+			sessionId: "old-session",
 		})
 		expect(options.buildStartSessionInput).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "old-session" }), {
 			cwd: "/workspace",
@@ -585,6 +586,8 @@ describe("SdkModeCoordinator", () => {
 		).resolves.toBe(false)
 
 		expect(options.emitClineAuthError).toHaveBeenCalledOnce()
+		// The rows belong to the chat being switched, not to whichever chat is in front.
+		expect(options.emitClineAuthError).toHaveBeenCalledWith("old-session")
 		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
 		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
 		// The old plan session is still active, so the mode setting rolls back.
@@ -633,6 +636,7 @@ describe("SdkModeCoordinator", () => {
 		await coordinator.rebuildSessionForMode("act")
 
 		expect(options.emitClineAuthError).toHaveBeenCalledOnce()
+		expect(options.emitClineAuthError).toHaveBeenCalledWith("old-session")
 		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
 		expect(options.postStateToWebview).toHaveBeenCalledTimes(2)
 		expect(state.mode).toBe("plan")

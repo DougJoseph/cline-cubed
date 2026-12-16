@@ -598,6 +598,16 @@ export class UnifiedSessionPersistenceService {
 		return await this.adapter.getSession(row.sessionId);
 	}
 
+	/**
+	 * LOCAL PATCH (2026-12-13): one session's row, read by its id. `LocalRuntimeHost.readSessionMessages`
+	 * found its row by listing every session, and `listSessions` opens every session's manifest for its
+	 * title; the history fill-in reads messages for many sessions at once, so hundreds of sessions
+	 * opened every manifest once per session and passed the process's open-file limit.
+	 */
+	async getSession(sessionId: string): Promise<SessionRow | undefined> {
+		return await this.adapter.getSession(sessionId);
+	}
+
 	async listSessions(limit = 200): Promise<SessionRow[]> {
 		const requestedLimit = Math.max(1, Math.floor(limit));
 		const scanLimit = Math.min(requestedLimit * 5, 2000);

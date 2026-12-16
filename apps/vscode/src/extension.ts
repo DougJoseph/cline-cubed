@@ -32,6 +32,7 @@ import { offerUpdateWhenAutoUpdateIsOff } from "@/hosts/vscode/update-check"
 import { createStorageContext } from "@/shared/storage/storage-context"
 import { readTextFromClipboard, writeTextToClipboard } from "@/utils/env"
 import { initialize, tearDown } from "./common"
+import { isSessionOnScreen } from "./core/controller/chat-surfaces"
 import { addToCline } from "./core/controller/commands/addToCline"
 import { explainWithCline } from "./core/controller/commands/explainWithCline"
 import { fixWithCline } from "./core/controller/commands/fixWithCline"
@@ -53,6 +54,8 @@ import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
 import { sendShowWebviewEvent } from "./core/controller/ui/subscribeToShowWebview"
 import { HookDiscoveryCache } from "./core/hooks/HookDiscoveryCache"
 import { HookProcessRegistry } from "./core/hooks/HookProcessRegistry"
+import { ChatNotifier } from "./core/notifications/chatNotifier"
+import { profileModelInfo } from "./core/profiles/chatProfileView"
 import { getDocumentsPath } from "./core/storage/documents-path"
 import { StateManager } from "./core/storage/StateManager"
 import {
@@ -64,6 +67,7 @@ import {
 	migrateWorkspaceToGlobalStorage,
 } from "./core/storage/state-migrations"
 import { workspaceResolver } from "./core/workspace"
+import { NOTIFY_URI_PATH, notifyLink, runUntilClicked, runWithTimeLimit, showChatBanner } from "./hosts/vscode/chatBanner"
 import {
 	adoptRevivedChatPanel,
 	bindChatPanelToStartedSession,
@@ -83,6 +87,7 @@ import { abortCommitGeneration, generateCommitMsg } from "./hosts/vscode/commit-
 import { setFilesColumnStore } from "./hosts/vscode/editorGroups"
 import { disposeClineOutputChannel, registerClineOutputChannel } from "./hosts/vscode/hostbridge/env/debugLog"
 import { recordLifecycleEvent } from "./hosts/vscode/lifecycle-table"
+import { ensureApplet, postWithApplet } from "./hosts/vscode/macNotifyApplet"
 import {
 	disposeVscodeCommentReviewController,
 	getVscodeCommentReviewController,
@@ -95,7 +100,7 @@ import { exportVSCodeStorageToSharedFiles } from "./hosts/vscode/vscode-to-file-
 import { ExtensionRegistryInfo } from "./registry"
 import { AuthService, LogoutReason } from "./sdk/auth-service"
 import { runLegacyGlobalFolderCarryOver } from "./sdk/legacy-global-folder-carryover"
-import { imageLimitsFromSettings } from "./sdk/sdk-session-config-builder"
+import { imageLimitsFromProfile, imageLimitsFromSettings } from "./sdk/sdk-session-config-builder"
 import { telemetryService } from "./services/telemetry"
 import type { RolloutBundleActivation } from "./services/telemetry/rollout-metadata"
 import { LG_TASK_URI_PATH, SharedUriHandler, TASK_URI_PATH } from "./services/uri/SharedUriHandler"
@@ -162,6 +167,50 @@ export async function activate(context: vscode.ExtensionContext) {
 	remoteControlManager.setStatusListener(() => void webview.controller.postStateToWebview())
 	// Cline Cubed: a chat started or resumed in this window is this window's to answer from a paired device.
 	webview.controller.setChatOpenedListener((chatId) => void remoteControlManager.chatOpened(chatId))
+	// Cline Cubed: "Notify me": a banner when a chat in this window needs the person, or has finished,
+	// and the person cannot see it. Only this window's chats reach this window's notifier.
+	const chatNotifier = new ChatNotifier({
+		enabled: () => webview.controller.stateManager.getGlobalSettingsKey("autoApprovalSettings")?.enableNotifications === true,
+		windowFocused: () => vscode.window.state.focused,
+		onScreen: (chatId) => isSessionOnScreen(chatId),
+		chatName: async (chatId) => (await webview.controller.getRemoteChatName(chatId))?.title ?? "",
+		show: (title, body) =>
+			showChatBanner(
+				{
+					platform: process.platform,
+					run: runWithTimeLimit,
+					waitForClick: runUntilClicked,
+					// VS Code's own "Focus Window" command brings the window forward in force mode.
+					bringForward: () => void vscode.commands.executeCommand("workbench.action.focusWindow"),
+					clickLink: notifyLink(vscode.env.uriScheme, context.extension.id),
+					iconPath: context.asAbsolutePath(path.join("assets", "icons", "icon.png")),
+					macBanner: async (title, body) => {
+						const appPath = await ensureApplet(
+							path.join(context.globalStorageUri.fsPath, "notify-applet"),
+							notifyLink(vscode.env.uriScheme, context.extension.id),
+							context.asAbsolutePath(path.join("assets", "icons", "icon.png")),
+						)
+						await postWithApplet(appPath, title, body)
+					},
+					logFailure: (text) => Logger.warn(text),
+					vscodeMessage: (text) => void vscode.window.showInformationMessage(text),
+				},
+				title,
+				body,
+			),
+		toDevices: (chatId, kind, name) => remoteControlManager.postNotice(chatId, kind, name),
+		logFailure: (text) => Logger.warn(text),
+	})
+	webview.controller.setTurnPhaseListener((chatId, phase, anchorTs) => chatNotifier.phaseChanged(chatId, phase, anchorTs))
+	const stopChatNotifierMessages = webview.controller.onSessionEvent((messages, event) =>
+		chatNotifier.messagesAdded(event.payload?.sessionId, messages),
+	)
+	context.subscriptions.push({
+		dispose: () => {
+			stopChatNotifierMessages()
+			chatNotifier.dispose()
+		},
+	})
 	// Cline Cubed: a shared chat is read and driven from a paired device through the same paths the chat
 	// panel uses: a message goes in as its Send button sends it, a decision as its Approve and Deny
 	// buttons send it, a rename as VS Code's own rename.
@@ -191,6 +240,18 @@ export async function activate(context: vscode.ExtensionContext) {
 		rename: (chatId, name) => webview.controller.setTaskTitle(chatId, name),
 		notice: (chatId, text) => webview.controller.addChatNotice(chatId, text),
 		imageLimits: async () => imageLimitsFromSettings(webview.controller.stateManager),
+		chatProfileFigures: async (chatId, mode) => {
+			await webview.controller.loadChatProfileNames(chatId)
+			const profile = webview.controller.getChatProfile(chatId, mode)
+			if (!profile) {
+				return undefined
+			}
+			const window = Number(profileModelInfo(profile)?.contextWindow ?? 0)
+			return {
+				limits: { window, compactAt: window > 0 ? (resolveCompactionTriggerTokens({ contextWindow: window }) ?? 0) : 0 },
+				images: imageLimitsFromProfile(profile),
+			}
+		},
 		contextLimits: async (chatMode) => {
 			// The model a mode uses, resolved the way VS Code's chat header resolves it. Cline Cubed: each
 			// chat has its own mode; with none named, the mode a new chat starts with.
@@ -626,6 +687,11 @@ export async function activate(context: vscode.ExtensionContext) {
 	const handleUri = async (uri: vscode.Uri) => {
 		const url = decodeURIComponent(uri.toString())
 		const uriPath = getUriPath(url)
+		// Cline Cubed: a click on a "Notify me" banner opens this link; bring the window forward.
+		if (uriPath === NOTIFY_URI_PATH) {
+			await vscode.commands.executeCommand("workbench.action.focusWindow")
+			return
+		}
 		const isTaskUri = uriPath === TASK_URI_PATH || uriPath === LG_TASK_URI_PATH
 
 		if (isTaskUri) {

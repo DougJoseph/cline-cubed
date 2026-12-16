@@ -3,6 +3,7 @@ import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import { useEffect, useRef, useState } from "react"
 import { useClickAway } from "react-use"
 import { Button } from "@/components/ui/button"
+import { useExtensionState } from "@/context/ExtensionStateContext"
 import ModelProfileList from "./ModelProfileList"
 import { type ProfileMode, useModelProfiles } from "./useModelProfiles"
 
@@ -13,6 +14,9 @@ import { type ProfileMode, useModelProfiles } from "./useModelProfiles"
  */
 const ModelProfilesBar = ({ mode }: { mode: ProfileMode }) => {
 	const profiles = useModelProfiles(mode)
+	const { planActSeparateModelsSetting } = useExtensionState()
+	// With Plan and Act on different models the box follows the selected tab, so it names that tab's mode.
+	const startsIn = planActSeparateModelsSetting ? ` in ${mode === "plan" ? "Plan" : "Act"} Mode` : ""
 	const [text, setText] = useState(profiles.activeName)
 	const [open, setOpen] = useState(false)
 	const [pendingReplace, setPendingReplace] = useState("")
@@ -53,14 +57,16 @@ const ModelProfilesBar = ({ mode }: { mode: ProfileMode }) => {
 		setNote("")
 		setText(name)
 		const response = await profiles.apply(name)
-		if (!response.error) setNote(`Switched to ${name}.`)
+		// Settings switches the default, which always answers; only a chat panel with no chat holds a choice instead.
+		if (response && !response.error) setNote(`Switched to ${name}.`)
 	}
 
 	return (
 		<div className="mb-4" data-testid="model-profiles-bar">
 			<div className="text-sm font-medium">My Profiles</div>
 			<p className="text-xs mt-0.5 mb-2 text-(--vscode-descriptionForeground)">
-				For speed switching between providers and models
+				A profile is a saved model setup. New chats start{startsIn} on the profile chosen here, marked ✓. To switch only
+				the chat you are in, click the profile name under its message box.
 			</p>
 
 			<div className="flex flex-wrap items-center gap-2">

@@ -525,6 +525,8 @@ the first one found decides the response:
 | `STUB_ASK` | an `ask_question` tool call — parks the chat on a question until it is answered |
 | `STUB_SLOW` | a stream held open until released, holding the chat genuinely mid-turn |
 | `STUB_ERROR` | HTTP 500 with a provider-shaped error body |
+| `STUB_SIGNIN` | HTTP 401 with Cline's own "please sign in" message, for a chat on Cline's provider pointed at the stub |
+| `STUB_CREDITS` | HTTP 402 with Cline's "not enough credits" error |
 | `STUB_BADTOOL` | a tool call naming a tool that does not exist, to drive the consecutive-mistake limit |
 | `STUB_TOOL` | a `run_commands` tool call, to reach the approval path |
 | `STUB_SEARCH` | a `search_codebase` tool call with three patterns (`STUB_SEARCH_QUERIES`); a plain reply once its result comes back |

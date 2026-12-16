@@ -40,6 +40,8 @@ import {
 	ApplyPatchInputUnionSchema,
 	type AskQuestionInput,
 	AskQuestionInputSchema,
+	// LOCAL PATCH (2026-12-13): each fork-defined tool's description asks for the call's line.
+	CALL_DESCRIPTION_REMINDER,
 	type EditFileInput,
 	EditFileInputSchema,
 	type FetchWebContentInput,
@@ -275,7 +277,8 @@ export function createReadFilesTool(
 			"When you already know multiple files you need, read them together in one call, and call this tool in the same response as other independent tool calls. " +
 			`Each read returns at most ${MAX_READ_LINES} lines / ~${Math.round(MAX_READ_OUTPUT_CHARS / 1024)}k characters; longer files report their total line count, page through them with start_line/end_line on that file's entry. ` +
 			"Binary files that are not image and large files are not supported. " +
-			"Returns file contents or error messages for each path. ",
+			"Returns file contents or error messages for each path. " +
+			CALL_DESCRIPTION_REMINDER,
 		inputSchema: zodToJsonSchema(ReadFilesInputSchema),
 		timeoutMs: timeoutMs * 2, // Account for multiple files
 		retryable: true,
@@ -371,7 +374,8 @@ export function createSearchTool(
 			"Perform regex pattern searches across the codebase. " +
 			"Supports several searches in one call. When several search patterns could be useful and do not depend on each other, run them together in one call, and call this tool in the same response as other independent tool calls. " +
 			"Use for finding code patterns, function definitions, class names, imports, etc. " +
-			`Output beyond ~${Math.round(MAX_SEARCH_OUTPUT_CHARS / 1000)}k characters per query is middle-truncated; narrow patterns beat broad ones.`,
+			`Output beyond ~${Math.round(MAX_SEARCH_OUTPUT_CHARS / 1000)}k characters per query is middle-truncated; narrow patterns beat broad ones.` +
+			CALL_DESCRIPTION_REMINDER,
 		inputSchema: zodToJsonSchema(SearchCodebaseInputSchema),
 		timeoutMs: timeoutMs * 2,
 		retryable: true,
@@ -489,7 +493,8 @@ export function createShellTool(
 			? configShell
 			: () => configShell ?? getDefaultShell(process.platform);
 	const describe = () =>
-		buildRunCommandsDescription(getShellKind(resolveShell()), isWindows);
+		buildRunCommandsDescription(getShellKind(resolveShell()), isWindows) +
+		CALL_DESCRIPTION_REMINDER;
 
 	const tool = createTool<unknown, ToolOperationResult[]>({
 		name: "run_commands",
@@ -542,7 +547,8 @@ export function createWebFetchTool(
 		description:
 			"Fetch content from URLs and analyze them using the provided prompts. " +
 			"Use for retrieving documentation, API references, or any web content. " +
-			"Each request includes a URL and a prompt describing what information to extract. Fetch independent URLs together in one call, and call this tool in the same response as other independent tool calls.",
+			"Each request includes a URL and a prompt describing what information to extract. Fetch independent URLs together in one call, and call this tool in the same response as other independent tool calls." +
+			CALL_DESCRIPTION_REMINDER,
 		inputSchema: zodToJsonSchema(FetchWebContentInputSchema),
 		timeoutMs: timeoutMs * 2,
 		retryable: true,
@@ -633,7 +639,7 @@ export function createApplyPatchTool(
 
 	return createTool<ApplyPatchInput, ToolOperationResult>({
 		name: "apply_patch",
-		description: APPLY_PATCH_TOOL_DESC,
+		description: APPLY_PATCH_TOOL_DESC + CALL_DESCRIPTION_REMINDER,
 		inputSchema: zodToJsonSchema(ApplyPatchInputSchema),
 		timeoutMs,
 		retryable: false,
@@ -686,7 +692,8 @@ export function createEditorTool(
 			"An editor for controlled filesystem edits on the text file at the provided path. " +
 			"Provide `insert_line` to insert `new_text` at a specific line number. " +
 			"Otherwise, the tool replaces `old_text` with `new_text`, or creates the file with `new_text` if file does not exist. " +
-			"Use this tool for making small, precise edits to existing files or creating new files over shell commands. If several edits to different files or non-overlapping regions are already known, emit multiple editor tool calls in the same response instead of serializing them across turns.",
+			"Use this tool for making small, precise edits to existing files or creating new files over shell commands. If several edits to different files or non-overlapping regions are already known, emit multiple editor tool calls in the same response instead of serializing them across turns." +
+			CALL_DESCRIPTION_REMINDER,
 
 		inputSchema: zodToJsonSchema(EditFileInputSchema),
 		timeoutMs,

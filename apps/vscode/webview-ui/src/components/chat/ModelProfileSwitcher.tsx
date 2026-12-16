@@ -6,6 +6,7 @@ import ModelProfileList from "@/components/settings/profiles/ModelProfileList"
 import { useModelProfiles } from "@/components/settings/profiles/useModelProfiles"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { getHeldChatProfile, setHeldChatProfile, useHeldChatProfile } from "./heldChatProfile"
 import { profileButtonLabel } from "./mode-button/profileButtonLabel"
 
 interface ModelProfileSwitcherProps {
@@ -16,14 +17,25 @@ interface ModelProfileSwitcherProps {
 }
 
 /**
- * Cline Cubed: the composer's profile button. Its text is the active profile's name and the effort
- * ("Qwen Flash High"), or the model's name when no profile is active. It lists the saved profiles and
- * switches the current mode (both modes when Plan and Act share one model) without opening Settings.
- * Saving a profile is done under Settings, "My Profiles".
+ * Cline Cubed: the composer's profile button. Its text is the name of the profile this panel's chat
+ * uses and the effort ("Qwen Flash High"), or the model's name when no profile is active. It lists the
+ * saved profiles and switches this chat alone, for the current mode (both modes when Plan and Act
+ * share one model), without opening Settings. A chat with a profile of its own shows that profile, and
+ * the tooltip names the default; a chat without one shows the default. In a panel with no chat yet the
+ * choice is held for the panel and given to the chat its first message starts. The default is changed,
+ * and a profile saved, under Settings, "My Profiles".
  */
 const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherProps) => {
-	const { mode, navigateToSettings } = useExtensionState()
-	const profiles = useModelProfiles(mode === "plan" ? "plan" : "act")
+	const { mode, navigateToSettings, chatProfile, surfaceBoundTaskId } = useExtensionState()
+	const profiles = useModelProfiles(mode === "plan" ? "plan" : "act", true)
+	const heldChoice = useHeldChatProfile()
+	// A held choice belongs to a panel with no chat. Once the panel has a chat, the chat has it.
+	useEffect(() => {
+		if (surfaceBoundTaskId && getHeldChatProfile()) {
+			setHeldChatProfile(undefined)
+		}
+	}, [surfaceBoundTaskId])
+	const own = surfaceBoundTaskId ? chatProfile : heldChoice
 	const [isVisible, setIsVisible] = useState(false)
 	const buttonRef = useRef<HTMLDivElement>(null)
 	const modalRef = useRef<HTMLDivElement>(null)
@@ -42,13 +54,18 @@ const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherPr
 		}
 	}, [isVisible, viewportWidth, viewportHeight])
 
+	// A chat's own profile is what was saved, so it is never "(edited)".
 	const label = profileButtonLabel({
-		activeName: profiles.activeName,
-		activeEdited: profiles.activeEdited,
-		modelName,
+		activeName: own ? own.name : profiles.activeName,
+		activeEdited: own ? false : profiles.activeEdited,
+		modelName: own ? own.modelId : modelName,
 		effortLabel,
 	})
-	const tooltip = profiles.activeName ? `Profile: ${label.text} · Model: ${modelName}` : `Model: ${modelName}`
+	const tooltip = own
+		? `This chat's profile: ${label.text} · Model: ${own.modelId} · New chats start on: ${profiles.defaultName || modelName}`
+		: profiles.activeName
+			? `Profile: ${label.text} · Model: ${modelName}`
+			: `Model: ${modelName}`
 	// The effort and "(edited)" are in the dimmer color, brightened while the pointer is on the button.
 	const dim = "font-normal text-(--vscode-descriptionForeground) group-hover:text-(--vscode-foreground)"
 
@@ -63,6 +80,7 @@ const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherPr
 							aria-label={isVisible ? "Hide My Profiles" : "Show My Profiles"}
 							className="group min-w-0 max-w-full h-5 px-2 rounded-full border-0 bg-(--vscode-toolbar-hoverBackground)/65 hover:bg-(--vscode-toolbar-hoverBackground) text-xs cursor-pointer truncate"
 							data-testid="model-profile-switcher"
+							data-tooltip={tooltip}
 							onClick={() => setIsVisible(!isVisible)}
 							type="button">
 							<span className="font-bold text-(--vscode-foreground)" data-testid="model-profile-switcher-name">
@@ -106,8 +124,8 @@ const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherPr
 							</VSCodeButton>
 						</div>
 						<p className="m-0 mb-2 text-xs text-(--vscode-descriptionForeground)">
-							For speed switching between providers and models
-							{profiles.activeEdited && profiles.activeName ? ` · ${profiles.activeName} (edited)` : ""}
+							Switches this chat only. New chats start on the profile chosen in Settings → API Configuration.
+							{!own && profiles.activeEdited && profiles.activeName ? ` · ${profiles.activeName} (edited)` : ""}
 						</p>
 					</div>
 					<div
@@ -115,7 +133,7 @@ const ModelProfileSwitcher = ({ modelName, effortLabel }: ModelProfileSwitcherPr
 						data-testid="model-profile-switcher-popover"
 						style={{ minHeight: 0 }}>
 						<ModelProfileList
-							activeName={profiles.activeName}
+							activeName={own ? own.name : profiles.activeName}
 							names={profiles.names}
 							onChoose={(name) => {
 								setIsVisible(false)

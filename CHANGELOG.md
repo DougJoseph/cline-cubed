@@ -1,5 +1,101 @@
 # Changelog
 
+## [4.1.39]
+
+### Added
+
+- **`/new` starts a new chat**, as the New Chat button does, in the same panel. Text typed after it,
+  as in `/new fix the login page`, is sent as the new chat's first message.
+- **`/delete` deletes the chat you are in and starts a new one.** It asks first, in the same dialog
+  as the delete button, naming the chat. It will not delete a chat that is running or shared with
+  your devices, and says in the chat which it is and what to do. `/delete` with anything typed after
+  it deletes nothing, keeps your text in the box, and says to type `/delete` on its own.
+- **Every slash command, listed.** The README's new "Slash commands" section has a table of every
+  built-in command and what it does, and says how your own workflows and MCP prompts appear in the
+  same menu.
+- **A plain-language summary from the model on every tool row.** Each command, file read or edit,
+  search, web fetch, MCP tool and subagent row is now headed by a short summary the model writes for
+  that call, saying what it does, in place of a fixed header such as "Cline wants to execute this
+  command:". The exact command, file, pattern or URL stays under it. Where the model gave no summary,
+  the row shows the fixed header with a note in it, for example "Cline wants to execute this command
+  (no summary description given by the AI):". Rows in chats saved before this version have no
+  summary, so they show that note too. The Remote Control page shows the same summary on each step
+  and on the approval sheet.
+- **Command rows can be folded.** Settings → General → **Command rows**: **Folded**, the default,
+  shows the model's summary, with the command and its output one click away; **Preview** adds the
+  command and the first line of output; **Full** shows the command and all its output, as before. A
+  command waiting for your approval, and a command the model gave no summary for, always show the
+  command.
+- **Drag files into the chat.** Hold Shift while you drag a file onto the chat box, and drop it there:
+  it attaches to your message. Images could already be dropped this way; now text, document and data
+  files (xml, json, txt, log, md, docx, ipynb, pdf, xlsx, csv) attach too. Without Shift, VS Code opens
+  the file in a separate editor panel instead, but gives a clue by saying "Hold ⇧ to drop into editor".
+- **Each chat has its own model profile.** Click the profile name under the message box to switch
+  the chat you are in; your other chats, and the profile new chats start on, stay as they are. With Plan and Act set to
+  separate models, a chat has a Plan profile and an Act profile. New chats start on the profile chosen
+  in the My Profiles box at the top of Settings → API Configuration (on the Plan Mode or Act Mode tab,
+  when Plan and Act use different models), and the profile name's tooltip names it. In a new chat tab, a profile picked before the first message is the one the chat
+  starts on. A chat keeps its profile through a window reload and when you reopen it from history.
+  Everything in the profile applies to that chat: its model, context window, whether it supports
+  images, and its "Images sent to the model" settings. The effort in the chat's mode popup sets that
+  chat's effort only. The Remote Control page shows each chat's profile. Saving a profile again
+  updates every chat on it from its next message, renaming one keeps its chats on it, and deleting
+  one puts its chats back on the profile new chats start on, with a note in each chat.
+- **Notify me reaches your phone.** With Notify me on, a chat shared with your devices that needs
+  you or has finished also alerts the Remote Control page, wherever it is open: in the chat list or
+  in another chat. Where the browser allows notifications, it is a notification from the browser;
+  otherwise a banner across the top of the page, with a vibration where the phone has one. It names
+  the chat and the event, never what is in the chat, and tapping it opens that chat in the same tab.
+  The chat on screen alerts only while the page is in the background. The first time the page
+  opens, it asks whether to allow notifications; **Turn on notifications** in a chat's ⋯ menu asks
+  again later. With notifications allowed, it also reaches your phone while the page is closed or in
+  the background, as a notification from the phone itself; tap it to open that chat. On an iPhone or
+  iPad, only for the page added to the Home Screen and opened from there, which the page explains.
+  Notify me works in VS Code, and on the Remote Control page while it is open, with the relay you
+  already have (its `index.php` from 4.1.33 or later). Notices on your phone while its Remote Control
+  page is closed need a newly generated relay file: export `index.php` again from **Get installer**
+  and upload it once in place of the old one. Nothing else needs it.
+
+### Changed
+
+- **The delete dialog names the chat** when one chat is deleted: "Delete 'Fix the relay retry'? This
+  action cannot be undone." A long name is shortened with "…".
+- **`/newtask` says what it does:** its description in the slash menu now reads "Alias for /compact:
+  condenses this chat and continues in it", so it is not mistaken for `/new`.
+- **On the Remote Control page, the five Auto-approve switches are one row of icons** with their names
+  under them, as in VS Code's mode popup. An option that is on is lit; one that is off is muted.
+- **The profile name under the message box now switches only the chat it is in.** To change the
+  profile new chats start on, choose it in the My Profiles box at the top of Settings → API
+  Configuration.
+
+### Fixed
+
+- Deleting an open chat that is not running no longer warns that deleting it will stop the run.
+- A stock Cline bug we found and fixed: with many chats saved, deleting a chat could stop the chat
+  history from loading, because the extension ran out of files it could open. Deleting a chat now
+  leaves the history readable.
+- A stock Cline bug we found and fixed: with several chats open, Cline's Sign in and Buy Credits
+  messages appeared in the chat in front instead of the chat that needed them. They now appear in
+  the chat that needs them.
+- A stock Cline bug we found and fixed: when Cline's provider stopped a reply partway because you were
+  not signed in, the error showed no Sign in button. It now does.
+- Remote Control showed "Connecting" for a moment after the relay link was already connected. It now
+  shows "Connected" as soon as the link is up.
+- Changing the relay settings or replacing the relay key while Remote Control was still turning on
+  could leave the relay details showing the previous relay's data folder. They now show the folder of
+  the relay Remote Control is connected to.
+- Closing a chat tab no longer writes "Error sending state update" to Cline Cubed's log.
+- A stock Cline bug we found and fixed: Cline's docs promise a switch that notifies you when a chat
+  needs you, but the extension had no such switch and sent no notifications. **Notify me** now does
+  it: a notification when a chat waits for an approval or an answer, finishes, stops on an error, or
+  has had an auto-approved command running for 30 seconds, sent only while you cannot see that chat.
+  It names the chat, never what is in it. Turn it on with the bell in the mode button's popup, in
+  Settings → General, or by typing `/notify` (or `/notifications`) in a chat. It is off until you
+  turn it on. Clicking a notification brings VS Code to the front; the first time, VS Code asks
+  whether Cline Cubed may open its link, and "Do not ask me again" ends that. On macOS it comes from "Cline
+  Cubed", and the first time macOS asks whether to allow it; on Linux it comes through `notify-send`;
+  on Windows it is a Windows notification headed "Windows PowerShell".
+
 ## [4.1.38]
 
 ### Added

@@ -11,6 +11,7 @@ import {
 	zodToJsonSchema,
 } from "@cline/shared";
 import { z } from "zod";
+import { CALL_DESCRIPTION_REMINDER, CallDescriptionSchema } from "../schemas";
 import type { ConfiguredAgentConfig } from "./configured-agent-config";
 import {
 	createDelegatedAgent,
@@ -29,6 +30,8 @@ const CONFIGURED_AGENT_TOOL_NAME_MAX_LENGTH = 64;
 
 const ConfiguredAgentInputSchema = z.object({
 	prompt: z.string().trim().min(1).describe("Task for the subagent to perform"),
+	// LOCAL PATCH (2026-12-13): the call's plain-language line for the person watching.
+	description: CallDescriptionSchema,
 });
 
 export type ConfiguredAgentInput = z.infer<typeof ConfiguredAgentInputSchema>;
@@ -156,7 +159,7 @@ export function createConfiguredAgentTools(
 		({ toolName, config }) => {
 			const tool = createTool<ConfiguredAgentInput, SpawnAgentOutput>({
 				name: toolName,
-				description: `Use the "${config.name}" subagent: ${config.description}`,
+				description: `Use the "${config.name}" subagent: ${config.description}${CALL_DESCRIPTION_REMINDER}`,
 				inputSchema: zodToJsonSchema(ConfiguredAgentInputSchema),
 				execute: async (input, context) => {
 					const baseRuntimeConfig = options.configProvider.getRuntimeConfig();

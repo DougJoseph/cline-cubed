@@ -1,9 +1,10 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
-import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
+import { EmptyRequest, KeyValuePair, StringRequest } from "@shared/proto/cline/common"
 import { PlanActMode } from "@shared/proto/cline/state"
 import { AskResponseRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useRef } from "react"
+import { getHeldChatProfile } from "@/components/chat/heldChatProfile"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { RemoteControlServiceClient, SlashServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { checkExtensionAnswersSend } from "@/utils/extensionAnswers"
@@ -51,11 +52,48 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 	const cancelInFlightRef = useRef(false)
 	const pendingResponseIdRef = useRef(0)
 
+	// Closes THIS panel's chat and leaves the panel on the new-chat home: the in-chat close, and `/new`.
+	const closeThisChat = useCallback(async () => {
+		setActiveQuote(null)
+		// Drop any unconfirmed optimistic message: if it lingered past an explicit
+		// New Task, withPendingUserMessage would re-inject the old task (and its
+		// attachments) into the freshly cleared transcript, leaving the chat stuck
+		// on the previous task (#12924).
+		setPendingUserMessage(undefined)
+		setPendingResponse(undefined)
+		// Cline Cubed: the close belongs to THIS chat. Go home locally and at once (the user's
+		// action happened here), and end THIS surface's session by id — clearTask ends whichever
+		// session is FOCUSED, which with several chats open can be a different chat entirely.
+		const closingSessionId = getSurfaceBoundTaskId()
+		showNewChatHomeLocally()
+		if (typeof closingSessionId === "string") {
+			await TaskServiceClient.closeTaskSession(StringRequest.create({ value: closingSessionId }))
+		} else if (window.__CLINE_CUBED_SURFACE_ID__ === undefined) {
+			// Single-chat hosts (no surface routing): closing means "clear the focused task",
+			// and the focused task is the only chat there is — so its id is sent explicitly.
+			// Sessions end only by named id; an id-less clearTask clears the view and ends
+			// nothing (no session action without a session id, 2026-08-31).
+			await TaskServiceClient.clearTask(StringRequest.create({ value: activeTaskId ?? "" }))
+		}
+		// Cline Cubed: a surface WITH a routing id but NO bound session is a Home, and closing a
+		// Home ends nothing — no RPC goes out. Bare clearTask here ended the ACTIVE session, so
+		// closing an empty home killed a running chat on some OTHER surface, whose next message
+		// then silently started a new session (the 2026-08-30 silent-fork incident).
+	}, [setActiveQuote, setPendingUserMessage, setPendingResponse, activeTaskId, getSurfaceBoundTaskId, showNewChatHomeLocally])
+
 	// Handle sending a message
 	const handleSendMessage = useCallback(
 		async (text: string, images: string[], files: string[], options?: { fromSlashMenu?: boolean }) => {
-			let messageToSend = text.trim()
+			// `/new`, with or without text after it: this chat closes as "+" closes it, and what follows
+			// the command (with any attachments) starts the new chat. Read before a quote is prepended,
+			// so a quote never turns the command into text for the model.
+			const newCommand = /^\/new(?:\s+([\s\S]*))?$/.exec(text.trim())
+			const startFresh = newCommand !== null
+			let messageToSend = startFresh ? (newCommand[1] ?? "").trim() : text.trim()
 			const hasContent = messageToSend || images.length > 0 || files.length > 0
+			// The closed chat's messages and turn no longer describe this panel once `/new` has run.
+			const shownMessages = startFresh ? [] : messages
+			const shownTurnState = startFresh ? undefined : turnState
 			// Diagnostic: what handleSendMessage actually received, and the state that decides which
 			// send branch (if any) can run.
 			UiServiceClient.logPanelDebug({
@@ -80,6 +118,70 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 				const formattedQuote = activeQuote
 				const suffix = "\n[/context] \n\n"
 				messageToSend = `${prefix} ${formattedQuote} ${suffix} ${messageToSend}`
+			}
+
+			// `/delete`: the extension decides. It refuses a running or shared chat with a line in it, says
+			// so when this panel holds no chat, and otherwise asks once and deletes, leaving this panel on
+			// the new-chat home. Never sent to the model. With text after it, nothing is deleted: the typed
+			// text stays in the box and the extension adds a line saying to type the command on its own.
+			const deleteCommand = /^\/delete(?:\s+([\s\S]*))?$/.exec(text.trim())
+			if (deleteCommand !== null) {
+				const textAfter = (deleteCommand[1] ?? "").trim()
+				if (!textAfter) {
+					if (!options?.fromSlashMenu) {
+						setInputValue("")
+					}
+					setActiveQuote(null)
+				}
+				const bound = getSurfaceBoundTaskId()
+				const chatId =
+					typeof bound === "string"
+						? bound
+						: window.__CLINE_CUBED_SURFACE_ID__ === undefined
+							? (activeTaskId ?? "")
+							: ""
+				await TaskServiceClient.deleteChatFromCommand(KeyValuePair.create({ key: chatId, value: textAfter })).catch(
+					(err) => console.error("Failed to delete this chat:", err),
+				)
+				return
+			}
+
+			// `/notify` and `/notifications`: the extension switches "Notify me", one setting for every
+			// chat, and says in the chat what it is now (VS Code's own message when this panel holds no
+			// chat). Never sent to the model. With text after it, nothing switches: the typed text stays
+			// in the box and the extension adds a line saying to type the command on its own.
+			const notifyCommand = /^\/(?:notify|notifications)(?:\s+([\s\S]*))?$/.exec(text.trim())
+			if (notifyCommand !== null) {
+				const textAfter = (notifyCommand[1] ?? "").trim()
+				if (!textAfter) {
+					if (!options?.fromSlashMenu) {
+						setInputValue("")
+					}
+					setActiveQuote(null)
+				}
+				const bound = getSurfaceBoundTaskId()
+				const chatId =
+					typeof bound === "string"
+						? bound
+						: window.__CLINE_CUBED_SURFACE_ID__ === undefined
+							? (activeTaskId ?? "")
+							: ""
+				await TaskServiceClient.toggleNotifyFromCommand(KeyValuePair.create({ key: chatId, value: textAfter })).catch(
+					(err) => console.error("Failed to switch Notify me:", err),
+				)
+				return
+			}
+
+			// `/new`: this chat closes first. With nothing after the command the panel is left on an empty
+			// new chat; otherwise the rest is sent below as the new chat's first message.
+			if (startFresh) {
+				if (!hasContent && !options?.fromSlashMenu) {
+					setInputValue("")
+				}
+				await closeThisChat()
+				if (!hasContent) {
+					return
+				}
 			}
 
 			// `/remote-control` shares this chat with paired devices, or stops sharing it, as in Claude;
@@ -127,7 +229,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			// With no active task there is nothing to compact, so fall through to
 			// normal new-task handling.
 			if (
-				messages.length > 0 &&
+				shownMessages.length > 0 &&
 				(messageToSend === "/compact" || messageToSend === "/smol" || messageToSend === "/newtask")
 			) {
 				// Clear the input before awaiting the RPC — condense resolves only
@@ -194,16 +296,16 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					// A follow-up submitted during an active stream is queued/steering feedback.
 					// The authoritative streaming UI is already current, so forcing a loader could
 					// duplicate it alongside content that is still visibly streaming.
-					if (turnState?.phase !== "streaming") {
+					if (shownTurnState?.phase !== "streaming") {
 						setPendingResponse({
 							id,
-							turnStateSeq: turnState?.seq,
-							messageCount: messages.length,
+							turnStateSeq: shownTurnState?.seq,
+							messageCount: shownMessages.length,
 						})
 					}
 					const optimisticMessage = pendingMessage
 						? {
-								afterTs: Math.max(0, ...messages.map((message) => message.ts)),
+								afterTs: Math.max(0, ...shownMessages.map((message) => message.ts)),
 								message: pendingMessage,
 							}
 						: undefined
@@ -252,7 +354,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					}
 				}
 
-				if (messages.length === 0 && getSurfaceBoundTaskId()) {
+				if (shownMessages.length === 0 && !startFresh && getSurfaceBoundTaskId()) {
 					// Cline Cubed: this surface is BOUND to a chat whose transcript has not arrived yet —
 					// one just opened from the history list, or adopted into this surface a moment ago.
 					// Zero messages means "not loaded", never "does not exist": reply into the bound chat
@@ -269,11 +371,17 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						{ showPendingMessage: true },
 					)
 					messageSent = true
-				} else if (messages.length === 0) {
+				} else if (shownMessages.length === 0) {
+					// Cline Cubed: a profile chosen in this panel before it had a chat goes to the new chat.
+					const heldProfile = getHeldChatProfile()
 					const request = NewTaskRequest.create({
 						text: messageToSend,
 						images,
 						files,
+						...(heldProfile && {
+							chatProfile: heldProfile.name,
+							...(heldProfile.effort && { chatProfileEffort: heldProfile.effort }),
+						}),
 						// Cline Cubed: each chat has its own mode. The new chat starts in the mode this
 						// panel shows, which the person may have chosen before the chat existed.
 						...(mode !== undefined && {
@@ -457,6 +565,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			chatState,
 			getSurfaceBoundTaskId,
 			setSurfaceBoundTaskId,
+			activeTaskId,
+			closeThisChat,
 		],
 	)
 
@@ -469,40 +579,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 				hasActiveTask: messages.length > 0,
 			}),
 		).catch((error) => console.error("Failed to track new task click:", error))
-		setActiveQuote(null)
-		// Drop any unconfirmed optimistic message: if it lingered past an explicit
-		// New Task, withPendingUserMessage would re-inject the old task (and its
-		// attachments) into the freshly cleared transcript, leaving the chat stuck
-		// on the previous task (#12924).
-		setPendingUserMessage(undefined)
-		setPendingResponse(undefined)
-		// Cline Cubed: the close belongs to THIS chat. Go home locally and at once (the user's
-		// action happened here), and end THIS surface's session by id — clearTask ends whichever
-		// session is FOCUSED, which with several chats open can be a different chat entirely.
-		const closingSessionId = getSurfaceBoundTaskId()
-		showNewChatHomeLocally()
-		if (typeof closingSessionId === "string") {
-			await TaskServiceClient.closeTaskSession(StringRequest.create({ value: closingSessionId }))
-		} else if (window.__CLINE_CUBED_SURFACE_ID__ === undefined) {
-			// Single-chat hosts (no surface routing): closing means "clear the focused task",
-			// and the focused task is the only chat there is — so its id is sent explicitly.
-			// Sessions end only by named id; an id-less clearTask clears the view and ends
-			// nothing (no session action without a session id, 2026-08-31).
-			await TaskServiceClient.clearTask(StringRequest.create({ value: activeTaskId ?? "" }))
-		}
-		// Cline Cubed: a surface WITH a routing id but NO bound session is a Home, and closing a
-		// Home ends nothing — no RPC goes out. Bare clearTask here ended the ACTIVE session, so
-		// closing an empty home killed a running chat on some OTHER surface, whose next message
-		// then silently started a new session (the 2026-08-30 silent-fork incident).
-	}, [
-		messages.length,
-		setActiveQuote,
-		setPendingUserMessage,
-		setPendingResponse,
-		activeTaskId,
-		getSurfaceBoundTaskId,
-		showNewChatHomeLocally,
-	])
+		await closeThisChat()
+	}, [messages.length, closeThisChat])
 
 	// Clear input state helper
 	const clearInputState = useCallback(() => {

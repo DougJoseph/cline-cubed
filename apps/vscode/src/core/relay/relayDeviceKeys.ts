@@ -143,6 +143,9 @@ export function pagePolicy(served: string | string[], iconUrl: string): string {
 		"connect-src 'self'",
 		"media-src 'self' blob:",
 		"manifest-src 'self'",
+		// A service worker, from the relay's own address only. Without this the browser falls back to
+		// script-src, which allows only the page's inline scripts, and refuses to register any worker.
+		"worker-src 'self'",
 		"font-src 'self'",
 		"form-action 'self'",
 		"base-uri 'none'",

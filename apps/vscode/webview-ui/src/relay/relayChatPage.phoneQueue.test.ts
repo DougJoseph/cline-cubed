@@ -282,11 +282,39 @@ describe("relay chat page — what the phone sends goes to the chat's second que
 		})
 		await vi.advanceTimersByTimeAsync(2000)
 		sendsLost = 1
-		await click(document.querySelector("#sheet .switch-row button"))
+		await click(document.querySelector("#sheet .auto-row button"))
 		expect(of("autoApprove")).toHaveLength(0)
 		await vi.advanceTimersByTimeAsync(4000)
 		expect(of("autoApprove")).toHaveLength(1)
 		expect(of("autoApprove")[0].route).toBe(SECOND)
+	})
+
+	it("draws the five Auto-approve options as one row of toggles, each icon and name in one button", async () => {
+		await openPage()
+		await newerWhole()
+		await openSheet()
+		const row = document.querySelector("#sheet .auto-row")
+		expect(row).toBeTruthy()
+		const toggles = [...row!.querySelectorAll("button")]
+		expect(toggles.map((button) => button.querySelector(".auto-name")?.textContent)).toEqual([
+			"Read",
+			"Edit",
+			"Commands",
+			"Web Fetch",
+			"MCP",
+		])
+		for (const button of toggles) {
+			expect(button.querySelector("svg")).toBeTruthy()
+		}
+		// Read is on in the chat's settings; the rest are off.
+		expect(toggles.map((button) => button.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false", "false"])
+		expect(toggles[0].classList.contains("on")).toBe(true)
+		expect(toggles[1].classList.contains("on")).toBe(false)
+		expect(toggles[0].getAttribute("aria-label")).toBe("Read, on")
+		expect(toggles[1].getAttribute("aria-label")).toBe("Edit, off")
+		await click(toggles[1])
+		await vi.advanceTimersByTimeAsync(100)
+		expect(of("autoApprove")).toMatchObject([{ payload: { action: "editFiles", enabled: true } }])
 	})
 
 	it("sends a rename from the list to both of the chat's queues", async () => {

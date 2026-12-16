@@ -261,7 +261,7 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(options.taskHistory.findHistoryItem).toHaveBeenCalledWith("task-1")
 		expect(isDirectory).toHaveBeenCalledWith("/task-cwd")
 		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act", sessionId: "task-1" })
 		expect(options.createTempSessionHost).toHaveBeenCalledOnce()
 		expect(options.loadInitialMessages).toHaveBeenCalledWith(tempHost, "task-1")
 		expect(tempHost.dispose).toHaveBeenCalledWith("readMessages")
@@ -345,18 +345,34 @@ describe("SdkTaskStartCoordinator", () => {
 
 		expect(isDirectory).toHaveBeenCalledWith("/missing-task-cwd")
 		expect(options.getWorkspaceRoot).toHaveBeenCalledOnce()
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/workspace", mode: "act" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/workspace", mode: "act", sessionId: "task-1" })
 	})
 
 	it("emits Cline auth errors when reinitialization fails due auth", async () => {
 		const { coordinator, options } = makeCoordinator()
 		options.sessionConfigBuilder.build.mockRejectedValue(new Error("missing api key"))
-		options.isClineManagedProviderActive.mockReturnValue(true)
+		options.isClineManagedProviderForChat.mockReturnValue(true)
 
 		await coordinator.reinitExistingTaskFromId("task-1")
 
-		expect(options.emitClineAuthError).toHaveBeenCalledWith()
+		// The rows belong to the chat being reopened, and its own provider decides.
+		expect(options.isClineManagedProviderForChat).toHaveBeenCalledWith("task-1")
+		expect(options.emitClineAuthError).toHaveBeenCalledWith(undefined, "task-1")
 		expect(options.messages.emitSessionEvents).not.toHaveBeenCalled()
+	})
+
+	it("shows an ordinary error when the reopened chat is not on Cline's provider", async () => {
+		const { coordinator, options } = makeCoordinator()
+		options.sessionConfigBuilder.build.mockRejectedValue(new Error("unauthorized"))
+		options.isClineManagedProviderForChat.mockImplementation((sessionId?: string) => sessionId !== "task-1")
+
+		await coordinator.reinitExistingTaskFromId("task-1")
+
+		expect(options.emitClineAuthError).not.toHaveBeenCalled()
+		expect(options.messages.emitSessionEvents).toHaveBeenCalledWith(
+			[expect.objectContaining({ say: "error", text: expect.stringContaining("unauthorized") })],
+			{ type: "status", payload: { sessionId: "task-1", status: "error" } },
+		)
 	})
 })
 
@@ -441,7 +457,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		createTempSessionHost: vi.fn().mockResolvedValue(tempHost),
 		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 		resolveContextMentions: vi.fn(async (text: string) => `resolved: ${text}`),
-		isClineManagedProviderActive: vi.fn(() => false),
+		isClineManagedProviderForChat: vi.fn((_sessionId?: string) => false),
 		emitClineAuthError: vi.fn(),
 		captureProviderApiError: vi.fn(),
 		postStateToWebview: vi.fn().mockResolvedValue(undefined),
@@ -470,7 +486,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		createTempSessionHost: ReturnType<typeof vi.fn>
 		loadInitialMessages: ReturnType<typeof vi.fn>
 		resolveContextMentions: ReturnType<typeof vi.fn>
-		isClineManagedProviderActive: ReturnType<typeof vi.fn>
+		isClineManagedProviderForChat: ReturnType<typeof vi.fn>
 		emitClineAuthError: ReturnType<typeof vi.fn>
 		captureProviderApiError: ReturnType<typeof vi.fn>
 		postStateToWebview: ReturnType<typeof vi.fn>

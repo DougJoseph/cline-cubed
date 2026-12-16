@@ -33,6 +33,15 @@ service TaskService {
   rpc getTotalTasksSize(EmptyRequest) returns (Int64);
   // Deletes multiple tasks with the given IDs
   rpc deleteTasksWithIds(StringArrayRequest) returns (Empty);
+  // Cline Cubed: `/delete` typed in a chat. key: that chat's id (empty when the panel holds no
+  // chat); value: any text typed after the command. Text after it gets a line in the chat and
+  // deletes nothing. Refuses a running or shared chat with a line in it; otherwise asks and
+  // deletes as deleteTasksWithIds does.
+  rpc deleteChatFromCommand(KeyValuePair) returns (Empty);
+  // Cline Cubed: `/notify` or `/notifications` typed in a chat. key: that chat's id (empty when the
+  // panel holds no chat); value: any text typed after the command. Switches "Notify me" for every
+  // chat and says so in the chat; text after it switches nothing and gets a line in the chat.
+  rpc toggleNotifyFromCommand(KeyValuePair) returns (Empty);
   // Creates a new task with the given text and optional images
   rpc newTask(NewTaskRequest) returns (String);
   // Shows a task with the specified ID
@@ -65,6 +74,10 @@ message NewTaskRequest {
   repeated string images = 3;
   repeated string files = 4;
   optional Settings task_settings = 5;
+  // Cline Cubed: the profile chosen in the chat's tab before its first message, and the effort chosen
+  // there for it. The new chat starts on them; they change no shared setting.
+  optional string chat_profile = 6;
+  optional string chat_profile_effort = 7;
 }
 
 // Cline Cubed: request message for renaming a chat. An empty/blank title CLEARS the custom name,

@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import MarkdownBlock from "../common/MarkdownBlock"
+import { toolHeaderText } from "./toolHeader"
 
 interface SubagentStatusRowProps {
 	message: ClineMessage
@@ -197,8 +198,11 @@ export default function SubagentStatusRow({ message, isLast, lastModifiedMessage
 			resumedBeforeNextVisibleMessage)
 
 	const singular = data.items.length === 1
-	const title = singular ? "Cline wants to use a subagent:" : "Cline wants to use subagents:"
 	const isPromptConstructionRow = message.ask === "use_subagents" || message.say === "use_subagents"
+	const fixedTitle = singular ? "Cline wants to use a subagent:" : "Cline wants to use subagents:"
+	// Cline Cubed: the call's row shows the model's line, or names that none was given. The status
+	// rows that follow carry no line of their own, so they keep the fixed title.
+	const title = isPromptConstructionRow ? toolHeaderText(fixedTitle, message.toolSummary) : fixedTitle
 	const toggleItem = (index: number) => {
 		setExpandedItems((prev) => ({
 			...prev,
@@ -216,7 +220,9 @@ export default function SubagentStatusRow({ message, isLast, lastModifiedMessage
 		<div className="mb-2">
 			<div className="flex items-center gap-2.5 mb-3">
 				<NetworkIcon className="size-2 text-foreground" />
-				<span className="font-bold text-foreground">{title}</span>
+				<span className="ph-no-capture font-bold text-foreground break-words" data-testid="tool-row-header">
+					{title}
+				</span>
 			</div>
 			<div className="space-y-2">
 				{data.items.map((entry, index) => {

@@ -8,6 +8,7 @@ import {
 	sessionForChatSurface,
 	setActiveChatSurface,
 	setChatSurfaceEvictionNotifier,
+	setChatSurfaceVisibilityProbe,
 	unregisterChatSurface,
 } from "@core/controller/chat-surfaces"
 import { mintSurfaceId } from "@core/webview/WebviewProvider"
@@ -279,6 +280,7 @@ function wireChatPanel(
 		releaseChatPanelTask(panel)
 		void panel.webview.postMessage({ type: "showNewChatHome" })
 	})
+	setChatSurfaceVisibilityProbe(surfaceId, () => liveChatPanels.has(panel) && panel.visible)
 	// A new panel opens focused — it is the chat in front of the user from creation.
 	setActiveChatSurface(surfaceId)
 	panel.webview.html = provider.getHtmlContent(

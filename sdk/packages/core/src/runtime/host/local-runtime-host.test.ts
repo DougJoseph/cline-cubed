@@ -1561,6 +1561,56 @@ describe("LocalRuntimeHost", () => {
 		expect(sessionService.readSessionManifest).toHaveBeenCalledWith(sessionId);
 	});
 
+	// The history fill-in reads messages for many chats at once. Each read listed every chat (and
+	// opened every chat's manifest for its title) to find its one row, so hundreds of chats meant
+	// every manifest opened once per chat, past the process's open-file limit.
+	it("reads one session's messages by looking up only that session", async () => {
+		const sessionId = "one-session";
+		const messagesPath = join(isolatedHomeDir, "one-session.messages.json");
+		const messages = [
+			{ role: "user" as const, content: "hello" },
+			{ role: "assistant" as const, content: "hi" },
+		];
+		writeFileSync(
+			messagesPath,
+			`${JSON.stringify({ version: 1, messages })}\n`,
+			"utf8",
+		);
+		const row = {
+			sessionId,
+			source: "vscode",
+			pid: 1,
+			startedAt: "2026-01-01T00:00:00.000Z",
+			status: "completed",
+			interactive: true,
+			provider: "anthropic",
+			model: "claude-test",
+			cwd: "/repo",
+			workspaceRoot: "/repo",
+			enableTools: true,
+			enableSpawn: true,
+			enableTeams: false,
+			isSubagent: false,
+			messagesPath,
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		};
+		const sessionService = {
+			listSessions: vi.fn().mockResolvedValue([row]),
+			getSession: vi.fn().mockResolvedValue(row),
+			readSessionManifest: vi.fn().mockReturnValue(undefined),
+		};
+		const manager = new RuntimeHostUnderTest({
+			distinctId,
+			sessionService: sessionService as never,
+		});
+
+		await expect(manager.readSessionMessages(sessionId)).resolves.toEqual(
+			messages,
+		);
+		expect(sessionService.getSession).toHaveBeenCalledWith(sessionId);
+		expect(sessionService.listSessions).not.toHaveBeenCalled();
+	});
+
 	it("marks interactive sessions idle after a completed turn", async () => {
 		const sessionId = "sess-interactive-turn-status";
 		const manifest = createManifest(sessionId);
@@ -6177,6 +6227,17 @@ describe("LocalRuntimeHost", () => {
 				conversationId: sessionId,
 				updatedAt: "2026-01-01T00:00:00Z",
 			});
+			const sessionRow = {
+				sessionId,
+				provider: "mock-provider",
+				model: "mock-model",
+				cwd: "/tmp/project",
+				workspaceRoot: "/tmp/project",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				status: "completed",
+				messagesPath,
+			};
 			const sessionService = {
 				ensureSessionsDir: vi.fn().mockReturnValue("/tmp/sessions"),
 				createRootSessionWithArtifacts: vi.fn().mockResolvedValue({
@@ -6188,19 +6249,8 @@ describe("LocalRuntimeHost", () => {
 				persistSessionCompactionState: vi.fn(),
 				updateSessionStatus: vi.fn().mockResolvedValue({ updated: true }),
 				writeSessionManifest: vi.fn(),
-				listSessions: vi.fn().mockResolvedValue([
-					{
-						sessionId,
-						provider: "mock-provider",
-						model: "mock-model",
-						cwd: "/tmp/project",
-						workspaceRoot: "/tmp/project",
-						createdAt: "2026-01-01T00:00:00.000Z",
-						updatedAt: "2026-01-01T00:00:00.000Z",
-						status: "completed",
-						messagesPath,
-					},
-				]),
+				listSessions: vi.fn().mockResolvedValue([sessionRow]),
+				getSession: vi.fn().mockResolvedValue(sessionRow),
 				deleteSession: vi.fn().mockResolvedValue({ deleted: true }),
 			};
 			const createAgent = vi.fn().mockReturnValue({

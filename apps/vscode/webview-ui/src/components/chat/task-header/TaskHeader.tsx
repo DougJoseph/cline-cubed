@@ -9,6 +9,7 @@ import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfigura
 import { useProviderUsageCostDisplay } from "@/hooks/useProviderUsageCostDisplay"
 import { cn } from "@/lib/utils"
 import { getEnvironmentColor } from "@/utils/environmentColors"
+import { chatModelFigures } from "../chatModelFigures"
 import { MessageTimeLabel } from "../UserMessage"
 import CopyTaskButton from "./buttons/CopyTaskButton"
 import DeleteTaskButton from "./buttons/DeleteTaskButton"
@@ -61,6 +62,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 		workspaceRoots,
 		platform,
 		compactionTriggerRatio,
+		chatProfile,
 	} = useExtensionState()
 
 	const [isHighlightedTextExpanded, setIsHighlightedTextExpanded] = useState(false)
@@ -105,16 +107,17 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 	// (e.g. ChatGPT Plus/Pro subscription) are filtered out here. This
 	// mirrors the CLI's `shouldShowCliUsageCost` consumer and removes the
 	// previous extension-side hard-coded "openai-codex" check.
-	const usageCostDisplay = useProviderUsageCostDisplay(modeFields.apiProvider)
+	//
+	// Cline Cubed: a chat on its own profile shows its profile's provider, prices and context window.
+	const { apiProvider, pricesSet, contextWindow } = chatModelFigures(chatProfile, {
+		apiProvider: modeFields.apiProvider,
+		openAiModelInfo: modeFields.openAiModelInfo,
+		modelInfo: selectedModelInfo,
+	})
+	const usageCostDisplay = useProviderUsageCostDisplay(apiProvider)
 	const isCostAvailable =
-		(totalCost &&
-			modeFields.apiProvider === "openai" &&
-			modeFields.openAiModelInfo?.inputPrice &&
-			modeFields.openAiModelInfo?.outputPrice) ||
-		(modeFields.apiProvider !== "vscode-lm" &&
-			modeFields.apiProvider !== "ollama" &&
-			modeFields.apiProvider !== "lmstudio" &&
-			usageCostDisplay !== "hide")
+		(totalCost && apiProvider === "openai" && pricesSet) ||
+		(apiProvider !== "vscode-lm" && apiProvider !== "ollama" && apiProvider !== "lmstudio" && usageCostDisplay !== "hide")
 
 	// Event handlers
 	const toggleTaskExpanded = useCallback(() => setIsTaskExpanded(!isTaskExpanded), [setIsTaskExpanded, isTaskExpanded])
@@ -244,7 +247,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 							cacheReads={cacheReads}
 							cacheWrites={cacheWrites}
 							compactionRatio={compactionTriggerRatio}
-							contextWindow={selectedModelInfo?.contextWindow}
+							contextWindow={contextWindow}
 							lastApiReqTotalTokens={lastApiReqTotalTokens}
 							onSendMessage={onSendMessage}
 							tokensIn={tokensIn}

@@ -4,6 +4,7 @@ import {
 	sessionForChatSurface,
 	setActiveChatSurface,
 	setChatSurfaceEvictionNotifier,
+	setChatSurfaceVisibilityProbe,
 } from "@core/controller/chat-surfaces"
 import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview"
 import { WebviewProvider } from "@core/webview"
@@ -104,6 +105,7 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		setChatSurfaceEvictionNotifier(this.surfaceId, () => {
 			void this.postMessageToWebview({ type: "showNewChatHome" })
 		})
+		setChatSurfaceVisibilityProbe(this.surfaceId, () => this.webview?.visible === true)
 		if (webviewView.visible) {
 			// This chat is in front of the user from the moment it resolves — claim the active
 			// slot now, not only on the next visibility CHANGE.

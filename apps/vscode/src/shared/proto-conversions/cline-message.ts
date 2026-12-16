@@ -199,6 +199,8 @@ export function convertClineMessageToProto(message: AppClineMessage): ProtoCline
 		createdAt: message.createdAt ?? 0,
 		// The paired device a Remote Control message came from; "" for one typed in VS Code.
 		sentFrom: message.sentFrom ?? "",
+		// The model's line for a tool call; "" when it gave none.
+		toolSummary: message.toolSummary ?? "",
 		// Convergent-replica fields (default 0 = unstamped, e.g. classic/legacy path).
 		seq: message.seq ?? 0,
 		epoch: message.epoch ?? 0,
@@ -275,6 +277,9 @@ export function convertProtoToClineMessage(protoMessage: ProtoClineMessage): App
 	}
 	if (protoMessage.sentFrom) {
 		message.sentFrom = protoMessage.sentFrom
+	}
+	if (protoMessage.toolSummary) {
+		message.toolSummary = protoMessage.toolSummary
 	}
 	if (protoMessage.lastCheckpointHash !== "") {
 		message.lastCheckpointHash = protoMessage.lastCheckpointHash

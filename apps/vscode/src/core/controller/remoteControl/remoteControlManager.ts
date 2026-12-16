@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto"
 import {
+	readRelayPushKeysGlobally,
 	readRelaySettingsGlobally,
 	readRemoteControlEnabledGlobally,
 	readRemoteSharedChatsGlobally,
+	setRelayPushKeysGlobally,
 	setRelaySettingsGlobally,
 	setRemoteChatSharedGlobally,
 	setRemoteControlEnabledGlobally,
@@ -14,6 +16,7 @@ import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
+import { makeVapidKeys, type VapidKeys } from "../../notifications/webPush"
 import { computerShown, detectedComputer } from "../../relay/computerIdentity"
 import {
 	NEW_CHAT_ID,
@@ -41,6 +44,29 @@ const RELAY_NOTICE_TITLES: Record<Exclude<RelayNoticeKind, "">, string> = {
 	"update-failed": "Automatic update failed",
 	"newer-base": "New index.php available",
 	"newer-display": "Newer display code on the relay",
+}
+
+/**
+ * The key pair notices to paired phones are signed with: read from the settings file, or made the first time
+ * one is needed and kept there, owner-only, beside the relay key. Undefined when it cannot be kept, so no
+ * notice is pushed with a key that would change on the next start.
+ */
+function relayPushKeys(): VapidKeys | undefined {
+	const held = readRelayPushKeysGlobally()
+	if (held) {
+		return held
+	}
+	try {
+		const made = makeVapidKeys()
+		setRelayPushKeysGlobally(made)
+		Logger.record("Remote Control: made the key pair notices to paired phones are signed with")
+		return readRelayPushKeysGlobally()
+	} catch (error) {
+		Logger.error(
+			`Remote Control: could not keep a key pair for notices to phones: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return undefined
+	}
 }
 
 /** The stored relay settings as one string, to tell when another window changed them. */
@@ -204,6 +230,20 @@ export type RemoteChatAccess = {
 	consentSuggestionEnabled(): Promise<boolean>
 	/** The image limits in Settings, in bytes, which the page shrinks its images to fit. */
 	imageLimits(): Promise<{ maxTotalBytes: number; maxImageEncodedBytes: number; maxImageDecodedBytes: number }>
+	/**
+	 * Cline Cubed: for a chat on its own profile in the mode, that profile's model's context limits and
+	 * its image limits, in place of the shared ones; undefined for a chat that follows the default.
+	 */
+	chatProfileFigures?(
+		chatId: string,
+		mode: "plan" | "act",
+	): Promise<
+		| {
+				limits: { window: number; compactAt: number }
+				images: { maxTotalBytes: number; maxImageEncodedBytes: number; maxImageDecodedBytes: number }
+		  }
+		| undefined
+	>
 	/** This window's workspace folder, which its record in the relay's `windows` store names. */
 	folder?(): string
 	/** Opens a new, empty chat tab in front, as any new chat, kept under the request's id. */
@@ -233,6 +273,8 @@ type RemoteMessage = {
 	partial: boolean
 	hasImages: boolean
 	imageCount: number
+	/** Cline Cubed: the model's line for a tool call, shown on the step and on the approval sheet. */
+	toolSummary?: string
 }
 
 /**
@@ -254,6 +296,7 @@ function toRemoteMessage(message: ClineMessage): RemoteMessage {
 		partial: Boolean(message.partial),
 		hasImages: Boolean(message.images?.length),
 		imageCount: message.images?.length ?? 0,
+		...(message.toolSummary ? { toolSummary: message.toolSummary } : {}),
 	}
 }
 
@@ -353,7 +396,8 @@ function messagesForPage(all: ClineMessage[]): ClineMessage[] {
 }
 
 function signature(message: RemoteMessage): string {
-	return `${message.type}|${message.ask ?? ""}|${message.say ?? ""}|${message.partial ? 1 : 0}|${message.text}`
+	// Cline Cubed: the tool line is in it, so a line that arrives after the command is sent on.
+	return `${message.type}|${message.ask ?? ""}|${message.say ?? ""}|${message.partial ? 1 : 0}|${message.toolSummary ?? ""}|${message.text}`
 }
 
 /**
@@ -571,7 +615,15 @@ export class RemoteControlManager {
 			}
 		}
 		const figures = await this.sharedFigures(chatMode?.mode)
-		const images = await this.chatAccess?.imageLimits().catch(this.readFailed("the image limits"))
+		// A chat on its own profile has its own model's window and its own profile's image limits.
+		const own =
+			chatId && chatMode && this.chatAccess?.chatProfileFigures
+				? await this.chatAccess
+						.chatProfileFigures(chatId, chatMode.mode)
+						.catch(this.readFailed("the chat's profile figures"))
+				: undefined
+		const images = own?.images ?? (await this.chatAccess?.imageLimits().catch(this.readFailed("the image limits")))
+		const limits = own?.limits ?? figures.limits
 		// The most the relay's server takes in one request, where the relay can report its server.
 		const relayRequestBytes = relayRequestLimit(this.relay?.server() ?? null)
 		return {
@@ -587,7 +639,7 @@ export class RemoteControlManager {
 						},
 					}
 				: {}),
-			context: { used: view.contextUsed, window: figures.limits?.window ?? 0, compactAt: figures.limits?.compactAt ?? 0 },
+			context: { used: view.contextUsed, window: limits?.window ?? 0, compactAt: limits?.compactAt ?? 0 },
 			usage: view.usage,
 			allChatsCost: figures.allCost ?? 0,
 			running: view.running,
@@ -683,7 +735,8 @@ export class RemoteControlManager {
 		if (!this.enabled) {
 			return "disconnected"
 		}
-		if (this.starting) {
+		// A link that has reported connected is shown connected, even while its start is still finishing.
+		if (this.starting && this.relayStatus?.state !== "connected") {
 			return "connecting"
 		}
 		switch (this.relayStatus?.state) {
@@ -795,6 +848,18 @@ export class RemoteControlManager {
 	}
 
 	/**
+	 * One of a chat's events, for paired devices: added to the relay's notices list when the chat is
+	 * shared and this window answers for it, so a page open on any chat can alert for it. The event and
+	 * the chat's name only, never its content.
+	 */
+	async postNotice(chatId: string, event: string, name: string): Promise<void> {
+		if (!this.relay?.holds(chatId)) {
+			return
+		}
+		await this.relay.postNotice(chatId, name, event)
+	}
+
+	/**
 	 * A chat was opened or resumed in this window: this window answers for it from now on. Claimed once,
 	 * at that moment, not for as long as the chat stays open, so two windows showing the same chat do not
 	 * take it from each other on every poll. With no link yet, it is claimed when one starts.
@@ -842,6 +907,7 @@ export class RemoteControlManager {
 			windowId: this.windowId,
 			computer,
 			folder: this.chatAccess?.folder?.() ?? "",
+			pushKeys: () => relayPushKeys(),
 			newChatsAllowed: this.newChatsAllowed(),
 			onNewChatRequest: (requestId, from) => this.queueNewChat(requestId, from),
 			onChatEvent: (chatId, event, queue) => this.queueInbound(chatId, event, queue),
@@ -863,15 +929,31 @@ export class RemoteControlManager {
 			},
 		})
 		this.relay = link
+		// A start that was stopped while it waited (a dispose, new relay settings, a new key) goes no
+		// further: a newer start, or none, owns the link and what the panel shows.
+		const stopped = () => generation !== this.relayGeneration
 		// The chats opened in this window while it had no link are this window's: claimed once, here.
 		for (const chatId of this.openedBeforeLink) {
 			await link.claimChat(chatId)
 		}
+		if (stopped()) {
+			return
+		}
 		this.openedBeforeLink.clear()
 		await link.setSharedChats(await this.sharedChatList())
+		if (stopped()) {
+			return
+		}
 		await link.start()
+		if (stopped()) {
+			return
+		}
 		this.startPump()
-		this.relayDataDir = await link.dataLocation().catch(() => "")
+		const dataDir = await link.dataLocation().catch(() => "")
+		if (stopped()) {
+			return
+		}
+		this.relayDataDir = dataDir
 		this.emit()
 	}
 

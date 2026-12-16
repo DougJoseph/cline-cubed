@@ -37,6 +37,10 @@ service FileService {
   // Converts an image the webview cannot decode to a PNG data URL
   rpc convertImageToPng(ConvertImageRequest) returns (ConvertImageResponse);
 
+  // Cline Cubed: saves a file dropped on the chat box to a temporary folder and returns its path,
+  // so it can be attached as the attach button attaches a file
+  rpc saveDroppedFile(SaveDroppedFileRequest) returns (SaveDroppedFileResponse);
+
   // Convert URIs to workspace-relative paths
   rpc getRelativePaths(RelativePathsRequest) returns (RelativePaths);
 
@@ -401,5 +405,16 @@ message ConvertImageRequest {
 
 message ConvertImageResponse {
   string data_url = 1;
+  string error = 2;
+}
+
+message SaveDroppedFileRequest {
+  Metadata metadata = 1;
+  string name = 2;
+  string base64 = 3;
+}
+
+message SaveDroppedFileResponse {
+  string path = 1;
   string error = 2;
 }

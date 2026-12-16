@@ -258,7 +258,7 @@ describe("SDK remote-config coordination", () => {
 
 		expect(taskId).toBe("task-id")
 		expect(events).toEqual(["policy", "task"])
-		expect(initTask).toHaveBeenCalledWith("start immediately", undefined, undefined, undefined, undefined)
+		expect(initTask).toHaveBeenCalledWith("start immediately", undefined, undefined, undefined, undefined, undefined)
 	})
 
 	it("waits for initial remote config before resuming an existing task", async () => {
@@ -313,6 +313,8 @@ describe("a Settings change reaching the focused chat", () => {
 		return {
 			scheduleProviderConfigStatePost: vi.fn(),
 			isSelectionForActiveModeProvider: () => true,
+			// The focused chat follows the default, so a Settings change reaches it.
+			focusedChatHasOwnProfile: () => false,
 			rebuildActiveSessionFromSettings: vi.fn(),
 			sessions: {
 				getActiveSession: () => ({ sessionId: "chat-1", builtModelSettings: BUILT_WITH_MAX_TOKENS }),
@@ -346,6 +348,17 @@ describe("a Settings change reaching the focused chat", () => {
 		)
 		expect(controller.rebuildActiveSessionFromSettings).not.toHaveBeenCalled()
 		expect(controller.sessions.updateActiveSessionModel).toHaveBeenCalledWith("model-b")
+	})
+
+	it("leaves a chat on its own profile as it is", () => {
+		const controller = { ...makeController(), focusedChatHasOwnProfile: () => true }
+		SdkController.prototype["handleProviderConfigChange"].call(
+			controller as never,
+			selectionChange("model-b", { maxTokens: 4321, temperature: 0.3 }) as never,
+		)
+		expect(controller.rebuildActiveSessionFromSettings).not.toHaveBeenCalled()
+		expect(controller.sessions.updateActiveSessionModel).not.toHaveBeenCalled()
+		expect(controller.scheduleProviderConfigStatePost).toHaveBeenCalledOnce()
 	})
 })
 

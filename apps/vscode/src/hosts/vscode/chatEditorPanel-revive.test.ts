@@ -55,6 +55,7 @@ vi.mock("@core/controller/chat-surfaces", () => ({
 	sessionForChatSurface: vi.fn(),
 	setActiveChatSurface: vi.fn(),
 	setChatSurfaceEvictionNotifier: vi.fn(),
+	setChatSurfaceVisibilityProbe: vi.fn(),
 	unregisterChatSurface: vi.fn(),
 }))
 

@@ -106,15 +106,13 @@ body.in-chat .brand{display:none}
 .reply li{margin:.15rem 0}
 .reply code{font-family:ui-monospace,monospace;font-size:.9em;background:var(--code-bg);padding:.1rem .35rem;border-radius:4px}
 .reply pre.box code{background:none;padding:0}
-.switch-row{display:flex;align-items:center;justify-content:space-between;padding:.6rem 0;border-bottom:1px solid var(--border)}
-.switch-row button{min-width:4.5rem;border-radius:999px;margin:0}
-.switch-row button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 .mode-icon svg{width:1em;height:1em;vertical-align:-.15em;margin-right:.35em}
-.switch-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:1rem}
-.switch-grid .switch-row{padding:.45rem 0;border-bottom:0;gap:.5rem;min-width:0}
-.switch-grid .switch-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.switch-grid .switch-row button{min-width:3.5rem}
-.effort-head .effort-level{text-transform:none;letter-spacing:0}
+.auto-row{display:grid;grid-template-columns:repeat(5,1fr);gap:.3rem;margin:.3rem 0}
+.auto-row button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:.3rem;min-width:0;margin:0;padding:.5rem .2rem;background:none;border:0;border-radius:10px;color:var(--muted);font-size:var(--fs-small);line-height:1.2;text-align:center}
+.auto-row button svg{width:1.4rem;height:1.4rem}
+.auto-row button.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.auto-row .auto-name{overflow-wrap:anywhere}
+.effort-head .effort-level,.profile-head .effort-level{text-transform:none;letter-spacing:0}
 .preset-row{display:flex;align-items:flex-start;gap:.6rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:.6rem .5rem;margin:0;color:inherit;cursor:pointer}
 .preset-row[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 14%,transparent);border-radius:10px;border-bottom-color:transparent}
 .preset-row .preset-text{flex:1;min-width:0}
@@ -145,6 +143,7 @@ body.in-chat .brand{display:none}
 .waiting{border:1px solid var(--accent);border-radius:var(--radius);padding:.75rem 1rem;margin:.75rem 0}
 .waiting .what{font-size:.8rem;color:var(--muted);margin-bottom:.35rem}
 .waiting pre{margin:0}
+.waiting .waiting-line{font-weight:600;margin:.35rem 0}
 .decide{display:flex;gap:.5rem;margin-top:.65rem}
 .decide button{font-weight:600}
 .pending{opacity:.5;position:relative}
@@ -226,6 +225,8 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 .section-head button{font-size:.8rem;padding:.25rem .6rem;margin:0}
 .notice{color:var(--muted)}
 .fail-line{color:var(--fail)}
+.notice-banner{position:fixed;left:.75rem;right:.75rem;top:calc(env(safe-area-inset-top) + .6rem);margin:0 auto;max-width:50rem;box-sizing:border-box;z-index:30;display:flex;align-items:center;gap:.4rem;background:var(--code-bg);border:1px solid var(--accent);border-radius:var(--radius);box-shadow:0 2px 12px rgba(0,0,0,.3);padding:.2rem .3rem .2rem .9rem}
+.notice-banner .notice-open{flex:1;text-align:left;background:none;border:0;color:var(--fg);font:inherit;padding:.6rem 0;margin:0;cursor:pointer}
 .pair-facts{white-space:pre-line;opacity:.7;font-size:13px}
 </style>
 <div id="app">
@@ -278,6 +279,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 				<button type="button" id="tasks-button"><span class="ico">&#9656;</span>Background tasks</button>
 				<button type="button" id="theme-menu-button"><span class="ico">&#9680;</span><span id="theme-menu-label"></span></button>
 				<button type="button" id="load-menu-button"><span class="ico">&#8645;</span><span id="load-menu-label"></span></button>
+				<button type="button" id="notify-menu-button" class="hidden"><span class="ico">&#9873;</span>Turn on notifications</button>
 				<button type="button" id="about-button"><span class="ico">&#9432;</span>About</button>
 				<hr>
 				<button type="button" id="stop-sharing-button"><span class="ico">&#8856;</span>Stop sharing</button>
@@ -308,6 +310,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	</section>
 	<p id="status-line" class="fail-line"></p>
 </div>
+<div id="notice-banner" class="notice-banner hidden" role="alert"><button type="button" id="notice-open" class="notice-open"></button><button type="button" id="notice-close" class="icon-button quiet" aria-label="Close">&times;</button></div>
 <div id="scrim" class="scrim hidden"></div>
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>
 <script>
@@ -384,6 +387,8 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	function api(route, options, extraQuery) {
 		options = options || {};
 		var init = { method: options.method || "GET", credentials: "same-origin", headers: {} };
+		// Delivered even as the page goes away (closed, put in the background).
+		if (options.keepalive) { init.keepalive = true; }
 		if (options.body !== undefined) {
 			init.headers["Content-Type"] = "application/json";
 			init.body = JSON.stringify(options.body);
@@ -646,6 +651,9 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	function recognized(hash, pairedItself) {
 		el("pair-facts").textContent = "";
 		startPresence();
+		startNotices();
+		startPush();
+		offerNotifications();
 		sendPageLog();
 		presentOwnKey("", pairedItself).then(function (record) {
 			if (record) { answerProof(record, pairedItself ? PROOF_TRIES : 1); }
@@ -718,6 +726,17 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			}
 		});
 	}
+	/**
+	 * The moment the page leaves the screen (another app, the phone locked, the page closed), it writes its
+	 * presence once more marked hidden, so Cline Cubed pushes a notice to this device at once instead of
+	 * waiting for the record to grow old. Sent with keepalive, so it is delivered as the page goes away.
+	 */
+	function presenceAway() {
+		if (!presence.started || presence.stopped) { return; }
+		if (presence.timer) { clearTimeout(presence.timer); presence.timer = null; }
+		api("store/presence/me", { method: "POST", body: { value: { hidden: true } }, keepalive: true, quiet: true }).catch(function () {});
+	}
+	window.addEventListener("pagehide", presenceAway);
 	/** While the tab is hidden the beat schedules nothing; showing the tab again beats at once and resumes. */
 	function schedulePresence() {
 		if (presence.timer || presence.stopped || document.visibilityState === "hidden") { return; }
@@ -734,6 +753,141 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		if (document.visibilityState !== "hidden") { presenceBeat(); }
 		schedulePresence();
 	}
+
+	/**
+	 * Cline Cubed: the notices list. For each event in any shared chat (an approval waiting, a question, a
+	 * turn finished, an error, a command still running), Cline Cubed adds a notice to one list on the
+	 * relay, with the chat's id and name and never its content. In the chat list and in an open chat
+	 * alike, the page reads that list every few seconds from its own place in it, and each new notice
+	 * raises an alert, except one for the chat on screen while the page is showing. It goes on reading
+	 * while the tab is hidden (the phone locked, the tab in the background), since that is when an alert
+	 * is needed; a browser that suspends a hidden page stops the reads until it shows again. The page
+	 * starts at the list's latest place, so nothing written before it opened raises an alert. A relay
+	 * with no stores at all refuses the read, and the page stops.
+	 */
+	var NOTICES_EVERY_MS = 5000;
+	var NOTICES_RETRY_MS = 30000;
+	// Every this many reads the page asks for the list's latest place, to find a list that started over below its own.
+	var NOTICES_RECHECK_EVERY = 12;
+	var NOTICE_LABELS = { approval: "Approval needed", question: "Question for you", finished: "Finished", error: "Stopped on an error", commandRunning: "Command still running after 30 seconds" };
+	var notices = { started: false, stopped: false, cursor: null, timer: null, reading: false, reads: 0 };
+	function startNotices() {
+		if (notices.started || notices.stopped) { return; }
+		notices.started = true;
+		readNotices();
+	}
+	function nextNotices(ms) {
+		if (notices.timer) { clearTimeout(notices.timer); }
+		notices.timer = null;
+		if (notices.stopped) { return; }
+		notices.timer = setTimeout(function () { notices.timer = null; readNotices(); }, ms);
+	}
+	function readNotices() {
+		if (notices.stopped || notices.reading) { return; }
+		if (notices.timer) { clearTimeout(notices.timer); notices.timer = null; }
+		notices.reading = true;
+		notices.reads += 1;
+		var from = notices.cursor;
+		var fresh = from === null || notices.reads % NOTICES_RECHECK_EVERY === 0;
+		api("store/notices/all", { quiet: true }, "&cursor=" + (fresh ? "latest" : from)).then(function (body) {
+			notices.reading = false;
+			var at = Number(body && body.cursor) || 0;
+			if (fresh) {
+				// At the start, or a list that started over below the page's place: the list's latest place.
+				// Otherwise the page keeps its place, and the next read brings what came after it.
+				if (from === null || at < from) { notices.cursor = at; }
+			} else {
+				notices.cursor = Math.max(from, at);
+				((body && body.events) || []).forEach(announceNotice);
+			}
+			nextNotices(NOTICES_EVERY_MS);
+		}, function (error) {
+			notices.reading = false;
+			if (error && error.code === "unknown_route") {
+				notices.stopped = true;
+				return;
+			}
+			// No list yet (a Cline Cubed that has not added it), no right to read, or no answer: later.
+			nextNotices(NOTICES_RETRY_MS);
+		});
+	}
+	/**
+	 * One notice: a notification from the browser where this page may show one, otherwise a banner across
+	 * the top of the page with a vibration where the phone allows one. It says the event and the chat's
+	 * name. The chat on screen shows the event in its own rows, so it raises none while the page is
+	 * showing; while the page is hidden it raises one like any other chat.
+	 */
+	function announceNotice(notice) {
+		if (!notice || typeof notice.chat !== "string" || !notice.chat) { return; }
+		var label = Object.prototype.hasOwnProperty.call(NOTICE_LABELS, notice.event) ? NOTICE_LABELS[notice.event] : "";
+		if (!label) {
+			// An event this page does not know is not shown under a guessed name; the page's log notes it.
+			pageLog("notice", "unclassified notice: " + String(notice.event).slice(0, 40));
+			return;
+		}
+		if (notice.chat === state.chatId && !views.chat.classList.contains("hidden") && document.visibilityState !== "hidden") { return; }
+		var name = typeof notice.name === "string" && notice.name.trim() ? notice.name.trim() : "Untitled chat";
+		var text = label + ": " + name;
+		// The same tag the push for this notice carries (its chat and when it was written), so the two merge.
+		var tag = typeof notice.sentAt === "number" ? notice.chat + ":" + notice.sentAt : notice.chat;
+		if (!showBrowserNotice(notice.chat, text, tag)) { showNoticeBanner(notice.chat, text); }
+	}
+
+	/**
+	 * A notification from the browser, when the page has permission; a tap brings this tab forward on that chat.
+	 * Where the notification worker is registered the page shows it through the worker, as a push to this
+	 * device would be shown: the same tag (the notice's chat and when it was written), icon and tap, so when
+	 * the page's own read and a push both bring the same notice, the browser keeps one notification, not two,
+	 * and a later notice for the same chat alerts rather than silently replacing an earlier one.
+	 */
+	function showBrowserNotice(chatId, text, tag) {
+		if (typeof Notification === "undefined" || Notification.permission !== "granted") { return false; }
+		var options = { body: text, tag: tag, data: { chat: chatId }, icon: BRAND_ICON };
+		if (push.registration && typeof push.registration.showNotification === "function") {
+			push.registration.showNotification("Cline Cubed", options).catch(function (error) {
+				pageLog("notice", "worker notification refused: " + (error && error.message ? error.message : error));
+				showNoticeBanner(chatId, text);
+			});
+			return true;
+		}
+		try {
+			var shown = new Notification("Cline Cubed", options);
+			shown.onclick = function () {
+				try { window.focus(); } catch (error) {}
+				shown.close();
+				openNoticeChat(chatId);
+			};
+			return true;
+		} catch (error) {
+			// A browser can give permission and still allow no notification from the page itself.
+			pageLog("notice", "browser notification refused: " + (error && error.message ? error.message : error));
+			return false;
+		}
+	}
+
+	var noticeBanner = { chatId: "" };
+	function showNoticeBanner(chatId, text) {
+		noticeBanner.chatId = chatId;
+		el("notice-open").textContent = text;
+		el("notice-banner").classList.remove("hidden");
+		if (typeof navigator.vibrate === "function") {
+			try { navigator.vibrate(200); } catch (error) {}
+		}
+	}
+	function hideNoticeBanner() {
+		el("notice-banner").classList.add("hidden");
+		noticeBanner.chatId = "";
+	}
+	/** Opens the notice's chat in this same tab. */
+	function openNoticeChat(chatId) {
+		hideNoticeBanner();
+		var hash = "#session_" + chatId;
+		if (location.hash !== hash) { location.hash = hash; }
+	}
+	el("notice-open").onclick = function () {
+		if (noticeBanner.chatId) { openNoticeChat(noticeBanner.chatId); }
+	};
+	el("notice-close").onclick = hideNoticeBanner;
 
 	/**
 	 * The shared chats, each with its id, name and whether it is working: from the relay's chats store,
@@ -1774,9 +1928,16 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		return { command: text.slice(0, marker), output: text.slice(marker + 8).replace(/^\n/, "") };
 	}
 
+	/** The words a step or an approval shows when the model gave no line for the call. */
+	var NO_SUMMARY_NOTE = "(no summary description given by the AI)";
+
+	/** The model's line for a tool call, or "" when it gave none. */
+	function toolLine(message) { return String(message.toolSummary || "").trim(); }
+
 	function commandStep(message) {
 		var parts = splitCommand(message.text);
-		return { key: message.ts, kind: "command", glyph: ">_", title: "Command", summary: firstLine(parts.command), command: parts.command, output: parts.output };
+		var line = toolLine(message);
+		return { key: message.ts, kind: "command", glyph: ">_", title: "Command", summary: line || firstLine(parts.command) + " " + NO_SUMMARY_NOTE, line: line, command: parts.command, output: parts.output };
 	}
 
 	/** Inline code, bold and links, each built as its own element; everything else stays text. */
@@ -1936,8 +2097,21 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		return String(text || "").split("\n")[0];
 	}
 
-	/** One step as the sheet lists it: what kind it is, its one-line summary, and its detail. */
+	/**
+	 * One step as the sheet lists it: what kind it is, its one-line summary, and its detail. The
+	 * summary is the model's line where it gave one, and otherwise what the step did, with the missing
+	 * line named. "action" keeps what the step did, for the approval sheet's title.
+	 */
 	function toolStep(message) {
+		var step = toolStepBase(message);
+		var line = toolLine(message);
+		step.action = step.summary;
+		step.line = line;
+		step.summary = line || step.summary + " " + NO_SUMMARY_NOTE;
+		return step;
+	}
+
+	function toolStepBase(message) {
 		var parsed = parseJson(message.text || "") || {};
 		var tool = String(parsed.tool || "");
 		var target = parsed.path || "";
@@ -1981,10 +2155,13 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			var images = imageCount > 1 ? "\n[" + imageCount + " images]" : imageCount === 1 ? "\n[image]" : "";
 			if (message.ts === pendingTs) {
 				group = null;
+				// The approval shows the model's line above the exact command or body, never in place of it,
+				// and names a missing line, so nothing is approved on the line alone.
+				var waitingLine = toolLine(message) || NO_SUMMARY_NOTE;
 				var waiting = message.ask === "command"
-					? { kind: "command", title: "Run this command?", body: splitCommand(text).command }
-					: message.ask === "tool" ? (function (step) { return { kind: step.kind, title: step.summary + "?", body: step.change || "" }; })(toolStep(message))
-					: { kind: "tool", title: "Allow this?", body: text };
+					? { kind: "command", title: "Run this command?", line: waitingLine, body: splitCommand(text).command }
+					: message.ask === "tool" ? (function (step) { return { kind: step.kind, title: step.action + "?", line: waitingLine, body: step.change || "" }; })(toolStep(message))
+					: { kind: "tool", title: "Allow this?", line: waitingLine, body: text };
 				items.push({ type: "waiting", ts: message.ts, waiting: waiting });
 				return;
 			}
@@ -2132,7 +2309,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		if (item.type === "group") { return JSON.stringify([groupLabel(item.steps)]); }
 		if (item.type === "choices") { return JSON.stringify(item.options); }
 		var decided = pending.decision && pending.decision.ts === item.ts ? pending.decision.approve : null;
-		return JSON.stringify([item.waiting.title, item.waiting.body, decided]);
+		return JSON.stringify([item.waiting.title, item.waiting.line, item.waiting.body, decided]);
 	}
 
 	/** Builds the element for one item. */
@@ -2191,6 +2368,12 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			title.textContent = item.waiting.title;
 			card.appendChild(what);
 			card.appendChild(title);
+			if (item.waiting.line) {
+				var waitingLine = document.createElement("div");
+				waitingLine.className = "waiting-line";
+				waitingLine.textContent = item.waiting.line;
+				card.appendChild(waitingLine);
+			}
 			if (item.waiting.body) {
 				var pre = document.createElement("pre");
 				pre.className = "box";
@@ -2321,6 +2504,16 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		plan: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
 		fullAuto: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
 		custom: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>'
+	};
+
+	// The Auto-approve icons, as VS Code's mode popup draws them (lucide: search, pencil, terminal, globe,
+	// server, matching the codicons search, edit, terminal, globe and server).
+	var AUTO_ICON_PATHS = {
+		readFiles: '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
+		editFiles: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+		executeSafeCommands: '<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>',
+		useBrowser: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+		useMcp: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>'
 	};
 
 	/** A mode's icon, from the fixed table above; an unknown name draws none. */
@@ -2455,23 +2648,25 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			autoHead.textContent = "Auto-approve";
 			box.appendChild(autoHead);
 		}
-		// Two switches to a row, so the effort levels below fit without scrolling.
-		var grid = document.createElement("div");
-		grid.className = "switch-grid";
-		box.appendChild(grid);
+		// One row of five toggles, as VS Code's mode popup has them: each one button holding its icon and,
+		// under it, its name, so a name and its switch cannot be read apart.
+		var autoRow = document.createElement("div");
+		autoRow.className = "auto-row";
+		box.appendChild(autoRow);
 		AUTO_ACTIONS.forEach(function (action) {
 			var on = effectiveAuto(action.id);
 			var waiting = !!pending.auto[action.id];
-			var row = document.createElement("div");
-			row.className = "switch-row";
-			var label = document.createElement("span");
-			label.textContent = action.label;
 			var button = document.createElement("button");
 			button.type = "button";
-			button.textContent = on ? "On" : "Off";
+			button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + AUTO_ICON_PATHS[action.id] + "</svg>";
+			var name = document.createElement("span");
+			name.className = "auto-name";
+			name.textContent = action.label;
+			button.appendChild(name);
 			button.className = (on ? "on" : "") + (waiting ? " pending" : "");
 			button.disabled = waiting;
 			button.setAttribute("aria-pressed", on ? "true" : "false");
+			button.setAttribute("aria-label", action.label + ", " + (on ? "on" : "off"));
 			button.onclick = function () {
 				// The switch moves at once, half-opaque, until the chat confirms it.
 				pending.auto[action.id] = { value: !on, at: Date.now(), label: action.label, event: { kind: "autoApprove", payload: { action: action.id, enabled: !on } }, sentAt: Date.now() };
@@ -2486,10 +2681,20 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 					handleFailure(error);
 				});
 			};
-			row.appendChild(label);
-			row.appendChild(button);
-			grid.appendChild(row);
+			autoRow.appendChild(button);
 		});
+		if (mode && mode.profile) {
+			// The profile this chat runs on in its mode: its own, or the default's.
+			var profileHead = document.createElement("p");
+			profileHead.className = "sheet-sub profile-head";
+			profileHead.appendChild(document.createTextNode("Profile "));
+			var profileName = document.createElement("span");
+			profileName.className = "effort-level";
+			profileName.setAttribute("data-chat-profile", "");
+			profileName.textContent = "(" + mode.profile + ")";
+			profileHead.appendChild(profileName);
+			box.appendChild(profileHead);
+		}
 		if (mode && mode.effortLevels && mode.effortLevels.length) {
 			var chosen = pending.effort ? pending.effort.value : mode.effort;
 			// The level beside the word, as VS Code's effort row shows it.
@@ -2819,6 +3024,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		if (sheet.mode === "tasks") { renderTasksSheet(box); return; }
 		if (sheet.mode === "about") { renderAboutSheet(box); return; }
 		if (sheet.mode === "name") { renderNameSheet(box); return; }
+		if (sheet.mode === "notify") { renderNotifySheet(box); return; }
 		if (!group) { closeSheet(); return; }
 		var step = null;
 		group.steps.forEach(function (candidate) { if (candidate.key === sheet.stepKey) { step = candidate; } });
@@ -2852,12 +3058,11 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			return;
 		}
 		box.appendChild(sheetHead("‹", "Back", function () { sheet.stepKey = 0; renderSheet(layout()); }, step.title));
-		if (step.kind !== "command") {
-			var summary = document.createElement("p");
-			summary.className = "detail-summary";
-			summary.textContent = step.summary;
-			box.appendChild(summary);
-		}
+		// The model's line, or the step with the missing line named, above the command or file.
+		var summary = document.createElement("p");
+		summary.className = "detail-summary";
+		summary.textContent = step.summary;
+		box.appendChild(summary);
 		if (step.kind === "command") {
 			box.appendChild(copySection("Command", step.command));
 			box.appendChild(copySection("Output", step.output || "(no output yet)"));
@@ -3238,8 +3443,171 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 		el("theme-menu-label").textContent = document.documentElement.getAttribute("data-theme") === "light" ? "Dark mode" : "Light mode";
 		el("copy-link-label").textContent = "Copy link";
 		el("load-menu-label").textContent = loadMode() === "all" ? "Load as I scroll" : "Load the whole chat";
+		el("notify-menu-button").classList.toggle("hidden", !notificationsUnasked());
 		el("menu").classList.toggle("hidden");
 	};
+
+	/** Whether this browser has notifications and has not yet been answered about them for this page. */
+	function notificationsUnasked() {
+		return typeof Notification !== "undefined" && Notification.permission === "default";
+	}
+
+	/**
+	 * Cline Cubed: notices with the page closed. The page links the web app manifest, so it can be added to a
+	 * Home Screen, and registers the service worker the extension keeps on the relay. Once notifications are
+	 * allowed it subscribes with the extension's public key and writes the subscription to its own record in
+	 * the push store, so the extension can push a notice to this device while its page is closed. Each step
+	 * that cannot happen here (no worker support, no worker on this relay, notifications not allowed) is
+	 * logged and leaves the page as it was.
+	 */
+	var push = { started: false, registration: null };
+	function startPush() {
+		if (push.started) { return; }
+		push.started = true;
+		if (!document.querySelector('link[rel="manifest"]')) {
+			var manifest = document.createElement("link");
+			manifest.rel = "manifest";
+			manifest.href = "index.php?route=asset/manifest.webmanifest";
+			document.head.appendChild(manifest);
+		}
+		if (!("serviceWorker" in navigator) || typeof PushManager === "undefined") {
+			pageLog("notice", "notices with the page closed are not available in this browser");
+			return;
+		}
+		navigator.serviceWorker.register("index.php?route=asset/sw.js").then(function (registration) {
+			push.registration = registration;
+			subscribePush();
+		}).catch(function (error) {
+			pageLog("notice", "notification worker not registered: " + (error && error.message ? error.message : error));
+		});
+	}
+	function base64urlBytes(text) {
+		var plain = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4));
+		var bytes = new Uint8Array(plain.length);
+		for (var i = 0; i < plain.length; i++) { bytes[i] = plain.charCodeAt(i); }
+		return bytes;
+	}
+	function subscribePush() {
+		var registration = push.registration;
+		if (!registration || typeof Notification === "undefined" || Notification.permission !== "granted") { return; }
+		fetch("index.php?route=asset/push.json", { cache: "no-store" }).then(function (response) {
+			return response.ok ? response.json() : null;
+		}).then(function (key) {
+			if (!key || typeof key.publicKey !== "string") {
+				pageLog("notice", "no push key on this relay");
+				return null;
+			}
+			return registration.pushManager.getSubscription().then(function (held) {
+				return held || registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64urlBytes(key.publicKey) });
+			}).then(function (subscription) {
+				return api("store/push/me", { method: "POST", body: { value: subscription.toJSON() } });
+			});
+		}).catch(function (error) {
+			pageLog("notice", "notices with the page closed not set up: " + (error && error.message ? error.message : error));
+		});
+	}
+
+	/**
+	 * Whether this is an iPhone or iPad page not opened from the Home Screen, where Safari offers no
+	 * notifications at all: only a page added to the Home Screen and opened from there may notify.
+	 */
+	function needsHomeScreen() {
+		return /iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.standalone !== true && typeof Notification === "undefined";
+	}
+	var HOME_SCREEN_TOLD_KEY = "cline-cubed-home-screen-told";
+	function homeScreenTold() {
+		try { return window.localStorage.getItem(HOME_SCREEN_TOLD_KEY) === "1"; } catch (error) { return false; }
+	}
+	var NOTIFY_BLOCKED_NOTE = "Notifications are blocked for this page. They can be allowed again in your browser's settings for this site.";
+	// Cline Cubed: asks the browser, on this tap, whether the page may show notifications. The browser keeps
+	// the answer; allowed, notices come as notifications from the browser, and otherwise as the banner.
+	el("notify-menu-button").onclick = function () {
+		closeMenu();
+		askNotifications();
+	};
+
+	/**
+	 * Cline Cubed: when the page opens on a paired device and the browser has never been asked, the page's
+	 * own popup asks whether to allow notifications. Allow asks the browser (the tap is what the browser
+	 * requires before it will ask); Not now, the ×, or a tap outside closes it until the page next opens.
+	 * Once the browser has an answer the popup does not show again. The menu item stays, for any time.
+	 */
+	var notifyOffer = { shown: false };
+	function offerNotifications() {
+		if (notifyOffer.shown || !(notificationsUnasked() || (needsHomeScreen() && !homeScreenTold())) || sheet.open) { return; }
+		notifyOffer.shown = true;
+		closeMenu();
+		sheet.open = true;
+		sheet.mode = "notify";
+		el("scrim").classList.remove("hidden");
+		var box = el("sheet");
+		box.classList.remove("hidden");
+		renderSheet([]);
+	}
+	function renderNotifySheet(box) {
+		box.appendChild(sheetHead("×", "Close", closeSheet, "Notifications"));
+		if (needsHomeScreen()) {
+			// Said once on this device: Safari here offers no notifications to a page not on the Home Screen.
+			try { window.localStorage.setItem(HOME_SCREEN_TOLD_KEY, "1"); } catch (error) {}
+			var how = document.createElement("p");
+			how.textContent = "To be told when a chat needs you, add this page to your Home Screen: tap Share, then Add to Home Screen, and open it from there. iPhone and iPad allow notifications only for pages opened that way.";
+			box.appendChild(how);
+			var done = document.createElement("button");
+			done.type = "button";
+			done.className = "wide";
+			done.textContent = "OK";
+			done.onclick = closeSheet;
+			box.appendChild(done);
+			return;
+		}
+		var question = document.createElement("p");
+		question.textContent = "Allow notifications, so you're told when a chat needs you?";
+		box.appendChild(question);
+		var allow = document.createElement("button");
+		allow.type = "button";
+		allow.className = "wide";
+		allow.textContent = "Allow";
+		allow.onclick = function () {
+			closeSheet();
+			askNotifications();
+		};
+		box.appendChild(allow);
+		var later = document.createElement("button");
+		later.type = "button";
+		later.className = "wide";
+		later.textContent = "Not now";
+		later.onclick = closeSheet;
+		box.appendChild(later);
+	}
+
+	/** Asks the browser whether the page may show notifications, where it has not been answered yet. */
+	function askNotifications() {
+		if (!notificationsUnasked()) { return; }
+		var answered = false;
+		var settle = function (answer) {
+			// Older Safari answers through the callback only; newer browsers may answer through both.
+			if (answered || answer === "default" || answer === undefined) { return; }
+			answered = true;
+			el("notify-menu-button").classList.add("hidden");
+			if (answer === "granted") { subscribePush(); }
+			if (answer !== "denied") { return; }
+			// Said where the person is: under the open chat's message box, or in the chat list's note line.
+			if (!views.chat.classList.contains("hidden")) {
+				setComposerNote(NOTIFY_BLOCKED_NOTE, true);
+			} else {
+				setListNote(NOTIFY_BLOCKED_NOTE);
+			}
+		};
+		var notAsked = function (error) {
+			pageLog("notice", "notification permission not asked: " + (error && error.message ? error.message : error));
+		};
+		try {
+			var asked = Notification.requestPermission(settle);
+			if (asked && typeof asked.then === "function") { asked.then(settle, notAsked); }
+		} catch (error) {
+			notAsked(error);
+		}
+	}
 
 	// Cline Cubed: switches how this phone loads a chat, keeps the choice, and asks for the chat whole again.
 	el("load-menu-button").onclick = function () {
@@ -3316,13 +3684,18 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 	};
 
 	/**
-	 * A hidden tab polls nothing, beats nothing and refreshes no chat list. Showing it again asks for the
-	 * chat whole once, which closes any gap from while it was hidden, polls at once, refreshes the chat
-	 * list at once if it is showing, and resumes the presence beat.
+	 * A hidden tab polls nothing, beats nothing and refreshes no chat list; it goes on reading the notices
+	 * list. Showing it again asks for the chat whole once, which closes any gap from while it was hidden,
+	 * polls at once, refreshes the chat list at once if it is showing, resumes the presence beat, and
+	 * reads the notices list at once from its place, in case the browser suspended the reads.
 	 */
 	var tab = { wasHidden: false };
 	document.addEventListener("visibilitychange", function () {
-		if (document.visibilityState === "hidden") { tab.wasHidden = true; return; }
+		if (document.visibilityState === "hidden") {
+			tab.wasHidden = true;
+			presenceAway();
+			return;
+		}
 		if (!tab.wasHidden) { return; }
 		tab.wasHidden = false;
 		if (presence.started && !presence.stopped) {
@@ -3330,6 +3703,7 @@ body.has-attachments #chat-view{padding-bottom:14rem}
 			presenceBeat();
 			schedulePresence();
 		}
+		if (notices.started && !notices.stopped) { readNotices(); }
 		if (state.chatId && !views.chat.classList.contains("hidden")) {
 			send({ kind: "sync", payload: { label: DISPLAY_LABEL } }).catch(function () {});
 			poll(state.epoch);

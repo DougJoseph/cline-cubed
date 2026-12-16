@@ -333,6 +333,9 @@ const USER_SETTINGS_FIELDS = {
 	imageDescriber: { default: "imageModeFirst" as "imageModeFirst" | "mainModelFirst" },
 	// Cline Cubed: whether images from before the current turn go as pictures or as their descriptions.
 	earlierImages: { default: "pictures" as "pictures" | "descriptions" },
+	// Cline Cubed: how a command row shows: the model's line only (the command and output one click
+	// away), the line with the command and the first line of output, or everything.
+	commandRows: { default: "folded" as "folded" | "preview" | "full" },
 
 	// OpenTelemetry configuration
 	openTelemetryEnabled: { default: true as boolean },

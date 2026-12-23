@@ -226,6 +226,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 									"cursor-pointer": isTextOverflowing,
 								},
 							)}
+							data-keep-lines
 							onClick={() => isTextOverflowing && setIsHighlightedTextExpanded(true)}
 							ref={highlightedTextRef}
 							style={

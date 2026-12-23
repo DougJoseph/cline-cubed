@@ -9,11 +9,19 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+const extensionState = vi.hoisted(() => ({
+	enableCheckpointsSetting: true as boolean,
+	navigateToSettings: vi.fn(),
+	getSurfaceBoundTaskId: vi.fn(() => "chat-in-this-tab" as string | undefined),
+	setSurfaceBoundTaskId: vi.fn(),
+}))
+
 vi.mock("@/context/ExtensionStateContext", () => ({
 	__esModule: true,
 	useExtensionState: () => ({
 		state: {},
 		dispatch: vi.fn(),
+		...extensionState,
 	}),
 }))
 
@@ -21,10 +29,16 @@ vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: {
 		editMessageAndRegenerate: vi.fn(),
 	},
+	CheckpointsServiceClient: {
+		checkpointExistsForMessage: vi.fn(),
+	},
 }))
 
-import { TaskServiceClient } from "@/services/grpc-client"
+import { CheckpointsServiceClient, TaskServiceClient } from "@/services/grpc-client"
 import UserMessage from "../UserMessage"
+
+const FORK = "Fork Chat"
+const FORK_AND_RESTORE = "Fork Chat and Restore Files"
 
 describe("UserMessage – IME composition handling", () => {
 	beforeEach(() => {
@@ -38,6 +52,9 @@ describe("UserMessage – IME composition handling", () => {
 			},
 		)
 		vi.mocked(TaskServiceClient.editMessageAndRegenerate).mockResolvedValue({})
+		vi.mocked(CheckpointsServiceClient.checkpointExistsForMessage).mockResolvedValue({ value: true })
+		extensionState.enableCheckpointsSetting = true
+		extensionState.getSurfaceBoundTaskId.mockReturnValue("chat-in-this-tab")
 	})
 
 	it("does NOT send when IME composition Enter is pressed while editing", () => {
@@ -84,16 +101,16 @@ describe("UserMessage – IME composition handling", () => {
 		}
 	})
 
-	it("labels reset actions and preserves their restore behavior", async () => {
+	it("labels the fork actions and preserves their restore behavior", async () => {
 		const user = userEvent.setup()
 		render(<UserMessage files={["src/app.ts"]} images={["image.png"]} messageTs={123} text="Update this" />)
 
 		await user.click(screen.getByText("Update this"))
 
-		expect(screen.getByRole("button", { name: "Reset Chat" })).toBeInTheDocument()
-		expect(screen.getByRole("button", { name: "Reset Code" })).toBeInTheDocument()
+		expect(screen.getByRole("button", { name: FORK })).toBeInTheDocument()
+		expect(screen.getByRole("button", { name: FORK_AND_RESTORE })).toBeInTheDocument()
 
-		await user.click(screen.getByRole("button", { name: "Reset Chat" }))
+		await user.click(screen.getByRole("button", { name: FORK }))
 		await waitFor(() => expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledTimes(1))
 		expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -106,7 +123,8 @@ describe("UserMessage – IME composition handling", () => {
 		)
 
 		await user.click(screen.getByText("Update this"))
-		await user.click(screen.getByRole("button", { name: "Reset Code" }))
+		await waitFor(() => expect(screen.getByRole("button", { name: FORK_AND_RESTORE })).not.toHaveAttribute("aria-disabled"))
+		await user.click(screen.getByRole("button", { name: FORK_AND_RESTORE }))
 		await waitFor(() => expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledTimes(2))
 		expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -117,6 +135,100 @@ describe("UserMessage – IME composition handling", () => {
 				restoreWorkspace: true,
 			}),
 		)
+	})
+
+	it("sends the edit for the chat this tab shows, and the tab follows the chat the edit starts", async () => {
+		const user = userEvent.setup()
+		vi.mocked(TaskServiceClient.editMessageAndRegenerate).mockResolvedValue({ value: "forked-chat" })
+		render(<UserMessage messageTs={123} text="Update this" />)
+
+		await user.click(screen.getByText("Update this"))
+		await user.click(screen.getByRole("button", { name: FORK }))
+
+		await waitFor(() => expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledTimes(1))
+		expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenLastCalledWith(
+			expect.objectContaining({ sessionId: "chat-in-this-tab" }),
+		)
+		expect(extensionState.setSurfaceBoundTaskId).toHaveBeenCalledWith("forked-chat")
+	})
+
+	it("asks whether this message has a checkpoint, in the chat this tab shows, when it is opened for editing", async () => {
+		const user = userEvent.setup()
+		render(<UserMessage messageTs={123} text="Update this" />)
+		expect(CheckpointsServiceClient.checkpointExistsForMessage).not.toHaveBeenCalled()
+
+		await user.click(screen.getByText("Update this"))
+
+		await waitFor(() => expect(CheckpointsServiceClient.checkpointExistsForMessage).toHaveBeenCalledTimes(1))
+		expect(CheckpointsServiceClient.checkpointExistsForMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ messageTs: 123, sessionId: "chat-in-this-tab" }),
+		)
+	})
+
+	it("holds the restore button while the checkpoint is being looked up", async () => {
+		const user = userEvent.setup()
+		vi.mocked(CheckpointsServiceClient.checkpointExistsForMessage).mockReturnValue(new Promise(() => {}))
+		render(<UserMessage messageTs={123} text="Update this" />)
+
+		await user.click(screen.getByText("Update this"))
+		const restore = screen.getByRole("button", { name: FORK_AND_RESTORE })
+		expect(restore).toHaveAttribute("aria-busy", "true")
+		expect(restore).toHaveAttribute("aria-disabled", "true")
+
+		await user.click(restore)
+		expect(TaskServiceClient.editMessageAndRegenerate).not.toHaveBeenCalled()
+	})
+
+	it("disables the restore button when the message has no checkpoint", async () => {
+		const user = userEvent.setup()
+		vi.mocked(CheckpointsServiceClient.checkpointExistsForMessage).mockResolvedValue({ value: false })
+		render(<UserMessage messageTs={123} text="Update this" />)
+
+		await user.click(screen.getByText("Update this"))
+		const restore = screen.getByRole("button", { name: FORK_AND_RESTORE })
+		await waitFor(() => expect(restore).not.toHaveAttribute("aria-busy"))
+		expect(restore).toHaveAttribute("aria-disabled", "true")
+		// Clicking the disabled button says why, with no link to Settings: Checkpoints is already on.
+		await user.click(restore)
+		expect(
+			await screen.findByText(
+				"No checkpoint was saved for this message, so its files cannot be put back. Messages sent while Checkpoints is on can be.",
+			),
+		).toBeInTheDocument()
+		expect(screen.queryByRole("button", { name: "Settings" })).not.toBeInTheDocument()
+
+		await user.click(restore)
+		expect(TaskServiceClient.editMessageAndRegenerate).not.toHaveBeenCalled()
+		await user.click(screen.getByRole("button", { name: FORK }))
+		await waitFor(() => expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledTimes(1))
+	})
+
+	it("offers to turn Checkpoints on when they are off", async () => {
+		const user = userEvent.setup()
+		extensionState.enableCheckpointsSetting = false
+		vi.mocked(CheckpointsServiceClient.checkpointExistsForMessage).mockResolvedValue({ value: false })
+		render(<UserMessage messageTs={123} text="Update this" />)
+
+		await user.click(screen.getByText("Update this"))
+		const restore = screen.getByRole("button", { name: FORK_AND_RESTORE })
+		await waitFor(() => expect(restore).not.toHaveAttribute("aria-busy"))
+		expect(restore).toHaveAttribute("aria-disabled", "true")
+
+		// Clicking the disabled button opens the popover that says why, with a link to the switch.
+		await user.click(restore)
+		expect(TaskServiceClient.editMessageAndRegenerate).not.toHaveBeenCalled()
+		expect(await screen.findByText(/No checkpoint is available for this message/)).toBeInTheDocument()
+		await user.click(screen.getByRole("button", { name: "Settings" }))
+		expect(extensionState.navigateToSettings).toHaveBeenCalledWith("checkpoints")
+	})
+
+	it("does not offer the restore button for a message that started no run", async () => {
+		const user = userEvent.setup()
+		render(<UserMessage canRestoreWorkspace={false} messageTs={123} text="Update this" />)
+
+		await user.click(screen.getByText("Update this"))
+		expect(screen.queryByRole("button", { name: FORK_AND_RESTORE })).not.toBeInTheDocument()
+		expect(CheckpointsServiceClient.checkpointExistsForMessage).not.toHaveBeenCalled()
 	})
 
 	it("removes an image before regenerating an edited message", async () => {
@@ -131,7 +243,7 @@ describe("UserMessage – IME composition handling", () => {
 		await user.click(removeButton as HTMLElement)
 
 		expect(screen.queryByAltText("Thumbnail image-1")).not.toBeInTheDocument()
-		await user.click(screen.getByRole("button", { name: "Reset Chat" }))
+		await user.click(screen.getByRole("button", { name: FORK }))
 		await waitFor(() => expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledTimes(1))
 		expect(TaskServiceClient.editMessageAndRegenerate).toHaveBeenCalledWith(expect.objectContaining({ images: [] }))
 	})

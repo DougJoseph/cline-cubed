@@ -9,10 +9,15 @@ interface ChatLayoutProps {
 /**
  * Main layout container for the chat view
  * Provides the fixed positioning and flex layout structure
+ *
+ * Cline Cubed: `data-vscode-context` tells VS Code's right-click menu that the click was in a chat, and in
+ * which one. The menu's Copy Formatted with Images item depends on it and hands it to its command.
  */
 export const ChatLayout: React.FC<ChatLayoutProps> = ({ isHidden, children }) => {
 	return (
-		<ChatLayoutContainer isHidden={isHidden}>
+		<ChatLayoutContainer
+			data-vscode-context={JSON.stringify({ clineCubedChatSurface: window.__CLINE_CUBED_SURFACE_ID__ ?? "" })}
+			isHidden={isHidden}>
 			<MainContent>{children}</MainContent>
 		</ChatLayoutContainer>
 	)

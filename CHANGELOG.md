@@ -1,5 +1,21 @@
 # Changelog
 
+## [4.1.40]
+
+### Added
+
+- **Copying highlighted posts now comes two ways.** Copy gives text only, with a short mention, such as `[Image 1]`, where each image was. **Copy Formatted with Images** gives the posts with their formatting and pictures: press Control+Cmd+C (Ctrl+Alt+Shift+F on Windows and Linux), or right-click the selection. You can change the hotkey in VS Code's Keyboard Shortcuts. After a text-only Copy, a short notice names the formatted one and goes away on its own. Click **Don't show this again** on the notice to turn it off for good.
+
+### Changed
+
+- **Editing a prior message forks the chat.** From stock Cline, the Reset Chat and Reset Code buttons on an edited prior message were poorly named. They were coded for forking the chat, but did not give that sense. They are now **Fork Chat** and **Fork Chat and Restore Files**, and the pencil reads "Edit and fork from here". Fork Chat starts a new chat from that prior message with your newly edited text, in the same tab, and leaves your files as they are. Fork Chat and Restore Files first puts your files back to how they were when that prior message was sent. The original chat stays in History, unchanged. The new chat takes the original's name with "(forked 1)" after it, then "(forked 2)" for the next, so you can tell them apart in History.
+
+### Fixed
+
+- With several chats open, editing a message could act on a different chat. It now acts on the chat in the tab where you make the edit.
+- A stock Cline bug we found and fixed: highlighting posts in a chat and copying them put each image in those posts on the clipboard as its full base64 text, which could add millions of characters to whatever you pasted into. Copy now gives text only, with a short mention, such as `[Image 1]`, where each image was.
+- A stock Cline bug we found and fixed: the button that restores your files was offered for messages that had no saved checkpoint. It now waits while Cline Cubed checks, and is disabled when there is no checkpoint. With Checkpoints turned off, pressing it says so and links straight to the Checkpoints switch in Settings.
+
 ## [4.1.39]
 
 ### Added

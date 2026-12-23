@@ -21,6 +21,7 @@ import { ExtensionRegistryInfo } from "@/registry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { WebviewMessage } from "@/shared/WebviewMessage"
+import { chatSurfaceBlurred, chatSurfaceFocused } from "./chatFocusContext"
 import { VscodeWebviewProvider } from "./VscodeWebviewProvider"
 
 export const CHAT_PANEL_VIEW_TYPE = "cline-cubed-ChatPanel"
@@ -133,6 +134,13 @@ async function applyChatPanelTitle(panel: vscode.WebviewPanel, provider: VscodeW
  * left a chat STARTED in a tab absent from `taskChatPanels` entirely.
  */
 function bindChatPanelToTask(panel: vscode.WebviewPanel, provider: VscodeWebviewProvider, taskId: string): void {
+	// A tab shows one chat. When it moves on to another (Fork Chat puts the forked chat in the
+	// tab), it gives up the one it showed before, so opening that chat from the chats list gives
+	// it a tab of its own.
+	const previousTaskId = panelTaskIds.get(panel)
+	if (previousTaskId !== undefined && previousTaskId !== taskId && taskChatPanels.get(previousTaskId) === panel) {
+		taskChatPanels.delete(previousTaskId)
+	}
 	panelTaskIds.set(panel, taskId)
 	taskChatPanels.set(taskId, panel)
 	if (unboundChatPanel === panel) {
@@ -325,7 +333,11 @@ function wireChatPanel(
 			case "surfaceFocused": {
 				// Cline Cubed: the person clicked into this tab. VS Code's view-state event covers
 				// the same ground for tabs; this keeps every surface on one rule.
-				setActiveChatSurface(surfaceId)
+				chatSurfaceFocused(surfaceId)
+				break
+			}
+			case "surfaceBlurred": {
+				chatSurfaceBlurred(surfaceId)
 				break
 			}
 			case "bindSurfaceSession": {

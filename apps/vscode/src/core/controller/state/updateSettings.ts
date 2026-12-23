@@ -249,6 +249,9 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 				Logger.warn(`updateSettings: ignoring invalid commandRows: ${request.commandRows}`)
 			}
 		}
+		if (request.copiedAsTextToastHidden !== undefined) {
+			controller.stateManager.setGlobalState("copiedAsTextToastHidden", !!request.copiedAsTextToastHidden)
+		}
 
 		if (request.compactionStrategy !== undefined) {
 			const strategy = request.compactionStrategy

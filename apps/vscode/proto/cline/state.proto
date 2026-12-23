@@ -304,6 +304,7 @@ message Settings {
   optional string earlier_images = 202;
   optional bool consent_suggestion_enabled = 203;
   optional string command_rows = 204;
+  optional bool copied_as_text_toast_hidden = 205;
 }
 
 message State {
@@ -468,6 +469,8 @@ message UpdateSettingsRequest {
   optional bool consent_suggestion_enabled = 55;
   // Cline Cubed: how a command row shows: "folded", "preview" or "full".
   optional string command_rows = 56;
+  // Cline Cubed: the popup shown after posts are copied as text is turned off.
+  optional bool copied_as_text_toast_hidden = 57;
 }
 
 message UpdateTerminalConnectionTimeoutRequest {

@@ -58,7 +58,8 @@ service TaskService {
   // Sends a response to a previous ask operation
   rpc askResponse(AskResponseRequest) returns (Empty);
   // Edits a previous user message, truncates following conversation, and regenerates
-  rpc editMessageAndRegenerate(EditMessageAndRegenerateRequest) returns (Empty);
+  // Cline Cubed: answers with the id of the chat the edit started, so the tab can show it.
+  rpc editMessageAndRegenerate(EditMessageAndRegenerateRequest) returns (String);
   // Records task feedback (thumbs up/down)
   rpc taskFeedback(StringRequest) returns (Empty);
   // Executes a quick win task with command and title
@@ -171,6 +172,9 @@ message EditMessageAndRegenerateRequest {
   repeated string images = 4;
   repeated string files = 5;
   bool restore_workspace = 6;
+  // Cline Cubed: the chat the edited message belongs to, the one its tab shows. The host edits that
+  // chat, never whichever chat was most recently started.
+  string session_id = 7;
 }
 
 // Request for executing a quick win task

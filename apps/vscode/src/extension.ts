@@ -51,6 +51,7 @@ import { hasWhatsNewNotes } from "./core/controller/state/getStateToPostToWebvie
 import { askResponse } from "./core/controller/task/askResponse"
 import { newTask } from "./core/controller/task/newTask"
 import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
+import { sendCopyFormattedEvent } from "./core/controller/ui/subscribeToCopyFormatted"
 import { sendShowWebviewEvent } from "./core/controller/ui/subscribeToShowWebview"
 import { HookDiscoveryCache } from "./core/hooks/HookDiscoveryCache"
 import { HookProcessRegistry } from "./core/hooks/HookProcessRegistry"
@@ -642,6 +643,13 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(
 		vscode.commands.registerCommand(commands.SettingsButton, async () =>
 			sendSettingsButtonClickedEvent(await revealWorkingChat()),
+		),
+	)
+	// Cline Cubed: Copy Formatted with Images. The right-click menu names the chat it was opened in; the
+	// hotkey acts on the chat the user is working in.
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.CopyFormatted, async (menu?: { clineCubedChatSurface?: string }) =>
+			sendCopyFormattedEvent(menu?.clineCubedChatSurface || getActiveChatSurface()),
 		),
 	)
 	// Cline Cubed: "What's New" on demand. The notes open exactly as they do after an update —

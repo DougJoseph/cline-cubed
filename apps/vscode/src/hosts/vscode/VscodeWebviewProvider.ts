@@ -19,6 +19,7 @@ import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { WebviewMessage } from "@/shared/WebviewMessage"
 import { openSessionInRequestingSurface } from "./chatEditorPanel"
+import { chatSurfaceBlurred, chatSurfaceFocused } from "./chatFocusContext"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -293,7 +294,11 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			case "surfaceFocused": {
 				// Cline Cubed: the person clicked into this chat. A sidebar view fires no focus event
 				// the extension can hear, so the webview says so itself, and the claim is made here.
-				setActiveChatSurface(this.surfaceId)
+				chatSurfaceFocused(this.surfaceId)
+				break
+			}
+			case "surfaceBlurred": {
+				chatSurfaceBlurred(this.surfaceId)
 				break
 			}
 			case "dismissOnboarding": {

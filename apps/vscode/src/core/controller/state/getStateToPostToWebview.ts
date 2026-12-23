@@ -110,6 +110,7 @@ export async function getStateToPostToWebview(controller: {
 	const imageDescriber = stateManager.getGlobalSettingsKey("imageDescriber")
 	const earlierImages = stateManager.getGlobalSettingsKey("earlierImages")
 	const commandRows = stateManager.getGlobalSettingsKey("commandRows")
+	const copiedAsTextToastHidden = stateManager.getGlobalSettingsKey("copiedAsTextToastHidden")
 	const globalClineRulesToggles = stateManager.getGlobalStateKey("globalClineRulesToggles")
 	const globalWorkflowToggles = stateManager.getGlobalStateKey("globalWorkflowToggles")
 	const globalSkillsToggles = stateManager.getGlobalStateKey("globalSkillsToggles")
@@ -211,6 +212,7 @@ export async function getStateToPostToWebview(controller: {
 		imageDescriber,
 		earlierImages,
 		commandRows,
+		copiedAsTextToastHidden,
 		imageBridgeDebug: getBridgeDebugRuns(),
 		platform,
 		environment,

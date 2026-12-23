@@ -18,6 +18,17 @@ service CheckpointsService {
   // current working tree (0 when no checkpoint exists). Used to enable the
   // "View Changes" button only when there is something to show.
   rpc checkpointLatestChangesCount(EmptyRequest) returns (Int64);
+  // Reports whether a workspace checkpoint exists for the user message with the given ts, in the
+  // given chat, so "Fork Chat and Restore Files" is offered only when it can restore. Asked when the
+  // message is opened for editing, so the answer covers the checkpoints that exist right then.
+  rpc checkpointExistsForMessage(CheckpointExistsForMessageRequest) returns (Boolean);
+}
+
+message CheckpointExistsForMessageRequest {
+  Metadata metadata = 1;
+  int64 message_ts = 2;
+  // The chat the message belongs to, the one its tab shows. Empty means the focused chat.
+  string session_id = 3;
 }
 
 message CheckpointRestoreRequest {

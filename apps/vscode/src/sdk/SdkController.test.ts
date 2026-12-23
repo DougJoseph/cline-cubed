@@ -447,3 +447,247 @@ describe("what a paired device is shown of a chat", () => {
 		expect(await name(controller)).toBeUndefined()
 	})
 })
+
+describe("whether a message being edited has a workspace checkpoint", () => {
+	const visibleMessages = [
+		{ type: "say", say: "task", ts: 1, text: "first" },
+		{ type: "say", say: "text", ts: 2, text: "answer" },
+		{ type: "say", say: "user_feedback", ts: 3, text: "second" },
+	]
+	const storedMessages = [
+		{ role: "user", content: "first" },
+		{ role: "assistant", content: "answer" },
+		{ role: "user", content: "second" },
+	]
+	const withCheckpoints = (runCounts: number[]) => ({
+		metadata: {
+			checkpoint: { history: runCounts.map((runCount) => ({ ref: `ref-${runCount}`, createdAt: runCount, runCount })) },
+		},
+	})
+
+	function controllerFor(record: unknown) {
+		const sdkHost = {
+			get: vi.fn(async () => record),
+			readMessages: vi.fn(async () => storedMessages),
+		}
+		const otherHost = { get: vi.fn(), readMessages: vi.fn() }
+		const controller = {
+			// The chat most recently started is another chat, with none of these messages.
+			task: { taskId: "focused-chat", messageStateHandler: { getClineMessages: () => [] } },
+			taskProxies: new Map([
+				[
+					"chat-in-this-tab",
+					{ taskId: "chat-in-this-tab", messageStateHandler: { getClineMessages: () => visibleMessages } },
+				],
+			]),
+			sessions: {
+				getLiveSession: (id: string) => (id === "chat-in-this-tab" ? { sessionId: id, sdkHost } : undefined),
+				getActiveSession: () => ({ sessionId: "focused-chat", sdkHost: otherHost }),
+			},
+			createRemoteConfigAwareSessionHost: vi.fn(),
+		}
+		return { controller, sdkHost, otherHost }
+	}
+
+	it("answers from the chat the tab shows, not the chat most recently started", async () => {
+		const { controller, sdkHost, otherHost } = controllerFor(withCheckpoints([1]))
+		const exists = await SdkController.prototype.hasWorkspaceCheckpointForMessage.call(
+			controller as never,
+			1,
+			"chat-in-this-tab",
+		)
+		expect(exists).toBe(true)
+		expect(sdkHost.get).toHaveBeenCalledWith("chat-in-this-tab")
+		expect(otherHost.get).not.toHaveBeenCalled()
+		expect(controller.createRemoteConfigAwareSessionHost).not.toHaveBeenCalled()
+	})
+
+	it("answers false when the chat's record holds no checkpoint", async () => {
+		const { controller } = controllerFor(withCheckpoints([]))
+		expect(
+			await SdkController.prototype.hasWorkspaceCheckpointForMessage.call(controller as never, 3, "chat-in-this-tab"),
+		).toBe(false)
+	})
+
+	it("answers false for a message the chat does not hold", async () => {
+		const { controller, sdkHost } = controllerFor(withCheckpoints([1, 2]))
+		expect(
+			await SdkController.prototype.hasWorkspaceCheckpointForMessage.call(controller as never, 99, "chat-in-this-tab"),
+		).toBe(false)
+		expect(sdkHost.get).not.toHaveBeenCalled()
+	})
+
+	it("answers false, without failing, when the chat's record cannot be read", async () => {
+		const { controller, sdkHost } = controllerFor(withCheckpoints([1]))
+		sdkHost.get.mockRejectedValue(new Error("unreadable"))
+		expect(
+			await SdkController.prototype.hasWorkspaceCheckpointForMessage.call(controller as never, 1, "chat-in-this-tab"),
+		).toBe(false)
+	})
+})
+
+describe("editing a message forks the chat the tab shows", () => {
+	/** A window with the edited chat in "tab-a" while another chat is the one most recently started. */
+	async function forkSetup(options: { firstStored?: string; originalName?: string; otherNames?: string[] } = {}) {
+		const surfaces = await import("@core/controller/chat-surfaces")
+		surfaces.__resetChatSurfacesForTest()
+		surfaces.registerChatSurface("tab-a", "chat-in-this-tab")
+
+		const visibleMessages = [
+			{ type: "say", say: "task", ts: 1, text: "first" },
+			{ type: "say", say: "text", ts: 2, text: "answer" },
+			{ type: "say", say: "user_feedback", ts: 3, text: "second" },
+		]
+		const tabHost = {
+			readMessages: vi.fn(async () => [
+				{ role: "user", content: options.firstStored ?? "first" },
+				{ role: "assistant", content: "answer" },
+				{ role: "user", content: "second" },
+			]),
+			get: vi.fn(async () => ({ cwd: "/work" })),
+		}
+		const focusedHost = { readMessages: vi.fn(), get: vi.fn() }
+		const forkedHost = {}
+		const startNewSession = vi.fn(async () => ({ startResult: { sessionId: "forked-chat" }, sdkHost: forkedHost }))
+		const fireAndForgetSend = vi.fn()
+		const controller = {
+			// The chat most recently started is another chat, with none of these messages.
+			task: { taskId: "focused-chat", messageStateHandler: { getClineMessages: () => [] } },
+			taskProxies: new Map<string, unknown>([
+				[
+					"chat-in-this-tab",
+					{ taskId: "chat-in-this-tab", messageStateHandler: { getClineMessages: () => visibleMessages } },
+				],
+			]),
+			sessions: {
+				getLiveSession: (id: string) =>
+					id === "chat-in-this-tab" ? { sessionId: id, sdkHost: tabHost, isRunning: false } : undefined,
+				getActiveSession: () => ({ sessionId: "focused-chat", sdkHost: focusedHost, isRunning: false }),
+				startNewSession,
+				fireAndForgetSend,
+			},
+			createRemoteConfigAwareSessionHost: vi.fn(),
+			taskHistory: {
+				findHistoryItem: vi.fn(async () => undefined),
+				findStoredHistoryItem: vi.fn(async () =>
+					options.originalName ? { id: "chat-in-this-tab", task: "first", title: options.originalName } : undefined,
+				),
+				listHistory: vi.fn(async () =>
+					[options.originalName, ...(options.otherNames ?? [])].map((name, index) => ({
+						sessionId: `stored-${index}`,
+						metadata: name ? { customTitle: name } : {},
+					})),
+				),
+				updateTaskHistoryItem: vi.fn(async () => undefined),
+				setTaskTitle: vi.fn(async () => undefined),
+			},
+			activeTaskCustomTitle: options.originalName as string | undefined,
+			getWorkspaceRoot: vi.fn(async () => "/work"),
+			chatModes: { get: () => ({ mode: "act", actions: {} }), hold: vi.fn(), persist: vi.fn() },
+			chatProfiles: { load: vi.fn(async () => undefined), hold: vi.fn(), persist: vi.fn() },
+			sessionConfigBuilder: { build: vi.fn(async () => ({ providerId: "openai", apiKey: "test-key", modelId: "m" })) },
+			emitClineAuthErrorWithTelemetry: vi.fn(),
+			resolveContextMentions: vi.fn(async (text: string) => text),
+			interactions: { clearPending: vi.fn() },
+			turnStateTracker: { set: vi.fn() },
+			messageTranslatorState: { clearTurnOutcome: vi.fn() },
+			resetMessageTranslatorAndFence: vi.fn(),
+			askResponse: vi.fn(),
+			cancelTask: vi.fn(),
+			chatOpenedListener: vi.fn(),
+			postStateToWebview: vi.fn(async () => undefined),
+		}
+		const fork = () =>
+			SdkController.prototype.editMessageAndRegenerate.call(controller as never, {
+				messageTs: 3,
+				text: "second, edited",
+				sessionId: "chat-in-this-tab",
+			})
+		return { surfaces, controller, tabHost, focusedHost, forkedHost, startNewSession, fireAndForgetSend, fork }
+	}
+
+	it("edits the tab's chat, not the chat most recently started, and the tab then shows the forked chat", async () => {
+		const { surfaces, controller, tabHost, focusedHost, forkedHost, fireAndForgetSend, fork } = await forkSetup()
+
+		const started = await fork()
+
+		expect(started).toBe("forked-chat")
+		expect(tabHost.readMessages).toHaveBeenCalledWith("chat-in-this-tab")
+		expect(focusedHost.readMessages).not.toHaveBeenCalled()
+		expect(controller.interactions.clearPending).toHaveBeenCalledWith(expect.any(String), "chat-in-this-tab")
+		expect(fireAndForgetSend).toHaveBeenCalledWith(forkedHost, "forked-chat", "second, edited", undefined, undefined)
+		// The tab that showed the edited chat now shows the forked one; the edited chat keeps its record.
+		expect(surfaces.chatSurfaceForSession("forked-chat")).toBe("tab-a")
+		expect(surfaces.chatSurfaceForSession("chat-in-this-tab")).toBeUndefined()
+		expect(controller.taskProxies.has("forked-chat")).toBe(true)
+		expect(controller.chatOpenedListener).toHaveBeenCalledWith("forked-chat")
+		surfaces.__resetChatSurfacesForTest()
+	})
+
+	it("names the forked chat after the original, with (forked 1), in its record and in the tab's header", async () => {
+		const { surfaces, controller, fork } = await forkSetup({ originalName: "Test 1 Say Got It" })
+
+		await fork()
+
+		expect(controller.taskHistory.setTaskTitle).toHaveBeenCalledWith("forked-chat", "Test 1 Say Got It (forked 1)")
+		expect(controller.activeTaskCustomTitle).toBe("Test 1 Say Got It (forked 1)")
+		surfaces.__resetChatSurfacesForTest()
+	})
+
+	it("gives a later fork the next number, and a fork of a fork no second marker", async () => {
+		const { surfaces, controller, fork } = await forkSetup({
+			originalName: "Test 1 Say Got It (forked 1)",
+			otherNames: ["Test 1 Say Got It", "Test 1 Say Got It (forked 2)"],
+		})
+
+		await fork()
+
+		expect(controller.taskHistory.setTaskTitle).toHaveBeenCalledWith("forked-chat", "Test 1 Say Got It (forked 3)")
+		surfaces.__resetChatSurfacesForTest()
+	})
+
+	it("builds the name from the first message, without the hidden notices, when the original has no name", async () => {
+		const { surfaces, controller, startNewSession, fork } = await forkSetup({
+			firstStored:
+				'<user_input mode="act">first</user_input>\n<consent_reminder>If your reply asks for my go, end it with one line.</consent_reminder>',
+		})
+
+		await fork()
+
+		expect(controller.taskHistory.setTaskTitle).toHaveBeenCalledWith("forked-chat", "first (forked 1)")
+		// What is stored as the new chat's first prompt carries no hidden notice either.
+		const startInput = (startNewSession.mock.calls as unknown as Array<[{ sessionMetadata: { title: string } }]>)[0][0]
+		expect(startInput.sessionMetadata.title).toBe("first")
+		expect(controller.taskHistory.updateTaskHistoryItem).toHaveBeenCalledWith(expect.objectContaining({ task: "first" }))
+		surfaces.__resetChatSurfacesForTest()
+	})
+
+	it("stamps the edited message with its time, so the tab shows when it was sent", async () => {
+		const { surfaces, controller, fork } = await forkSetup()
+
+		await fork()
+
+		const forked = controller.taskProxies.get("forked-chat") as {
+			messageStateHandler: { getClineMessages: () => Array<{ text?: string; ts: number; createdAt?: number }> }
+		}
+		const edited = forked.messageStateHandler.getClineMessages().find((message) => message.text === "second, edited")
+		expect(edited?.createdAt).toBe(edited?.ts)
+		expect(typeof edited?.createdAt).toBe("number")
+		surfaces.__resetChatSurfacesForTest()
+	})
+
+	it("refuses an edit for a chat not loaded in this window, rather than editing another chat", async () => {
+		const controller = {
+			task: { taskId: "focused-chat", messageStateHandler: { getClineMessages: () => [] } },
+			taskProxies: new Map(),
+			sessions: { getLiveSession: () => undefined, getActiveSession: () => ({ sessionId: "focused-chat" }) },
+		}
+		await expect(
+			SdkController.prototype.editMessageAndRegenerate.call(controller as never, {
+				messageTs: 3,
+				text: "edited",
+				sessionId: "chat-elsewhere",
+			}),
+		).rejects.toThrow("This chat is not loaded in this window")
+	})
+})

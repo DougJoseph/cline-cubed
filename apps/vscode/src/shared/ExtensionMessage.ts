@@ -218,6 +218,8 @@ export interface ExtensionState {
 	earlierImages?: "pictures" | "descriptions"
 	/** Cline Cubed: how a command row shows: Folded (the default), Preview or Full. */
 	commandRows?: "folded" | "preview" | "full"
+	/** Cline Cubed: the popup shown after posts are copied as text is turned off. */
+	copiedAsTextToastHidden?: boolean
 	/**
 	 * Cline Cubed: the retained image-bridge interception runs, oldest first — each run's lines and
 	 * when it started.

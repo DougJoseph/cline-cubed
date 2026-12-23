@@ -298,6 +298,9 @@ service UiService {
   // Subscribe to settings button clicked events
   rpc subscribeToSettingsButtonClicked(EmptyRequest) returns (stream Empty);
 
+  // Cline Cubed: Copy Formatted with Images was chosen for this chat; it copies its selection as shown
+  rpc subscribeToCopyFormatted(EmptyRequest) returns (stream Empty);
+
   // Subscribe to worktrees button clicked events
   rpc subscribeToWorktreesButtonClicked(EmptyRequest) returns (stream Empty);
 

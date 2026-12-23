@@ -12,6 +12,7 @@ export default defineConfig({
 			"src/hosts/vscode/VscodeEditPreview.test.ts",
 			"src/hosts/vscode/chatEditorPanel.test.ts",
 			"src/hosts/vscode/chatEditorPanel-pairedDevice.test.ts",
+			"src/hosts/vscode/chatEditorPanel-fork.test.ts",
 			"src/hosts/vscode/chatEditorPanel-revive.test.ts",
 			"src/hosts/vscode/chatPanelRecovery.test.ts",
 			"src/hosts/vscode/editorGroups.test.ts",

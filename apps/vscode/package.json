@@ -2,7 +2,7 @@
 	"name": "cline-cubed",
 	"displayName": "Cline Cubed",
 	"description": "A Cline fork running multiple coding chats at once, each keeping far more of its context, plus image understanding for text-only models and remote control from your phone — with your permission every step of the way.",
-	"version": "4.1.39",
+	"version": "4.1.40",
 	"icon": "assets/icons/icon.png",
 	"engines": {
 		"vscode": "^1.106.0"
@@ -301,12 +301,23 @@
 				"icon": "$(lightbulb)"
 			},
 			{
+				"command": "cline.copyFormattedWithImages",
+				"title": "Copy Formatted with Images",
+				"category": "Cline Cubed"
+			},
+			{
 				"command": "cline.openWalkthrough",
 				"title": "Open Walkthrough",
 				"category": "Cline Cubed"
 			}
 		],
 		"keybindings": [
+			{
+				"command": "cline.copyFormattedWithImages",
+				"key": "ctrl+alt+shift+f",
+				"mac": "ctrl+cmd+c",
+				"when": "cline.chatFocused"
+			},
 			{
 				"command": "cline.addToChat",
 				"key": "cmd+'",
@@ -380,6 +391,13 @@
 					"command": "cline.chatsListSettings",
 					"group": "navigation@6",
 					"when": "view == cline-cubed.SidebarChatProvider"
+				}
+			],
+			"webview/context": [
+				{
+					"command": "cline.copyFormattedWithImages",
+					"group": "5_cutcopypaste@2",
+					"when": "clineCubedChatSurface"
 				}
 			],
 			"editor/context": [
@@ -490,7 +508,7 @@
 		"clean:all": "bun run clean:build && bun run clean:deps",
 		"compile-tests": "node ./scripts/build-tests.js",
 		"watch-tests": "tsc -p . -w --outDir out",
-		"check-types": "bun run protos && bunx tsc --noEmit && bun run check-types:compat && cd webview-ui && bunx tsc --noEmit",
+		"check-types": "bun run protos && bunx tsc --noEmit && bun run check-types:compat && cd webview-ui && bunx tsc -p tsconfig.app.json --noEmit",
 		"check-types:compat": "bunx tsc --project tsconfig.vscode-compat.json --noEmit",
 		"lint": "biome lint --config-path ./biome.jsonc --no-errors-on-unmatched --files-ignore-unknown=true --diagnostic-level=error && bun run lint:proto",
 		"lint:proto": "bash ./scripts/proto-lint.sh",

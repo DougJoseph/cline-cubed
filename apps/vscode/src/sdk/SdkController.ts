@@ -11,6 +11,7 @@ import {
 	createRestoredCheckpointMetadata,
 	createUserInstructionConfigService,
 	ensureChatWorkspace,
+	findCheckpointForRun,
 	getProviderAuthStorageId,
 	type PreparedRemoteConfigCoreIntegration,
 	readSessionCheckpointHistory,
@@ -70,6 +71,7 @@ import { ChatModeStore } from "./chat-mode-store"
 import type { ChatProfileNames } from "./chat-profile-record"
 import { type ChatProfileMode, ChatProfileStore, resolveChatProfile } from "./chat-profile-store"
 import { buildStartSessionInput, createHistoryItemFromSession } from "./cline-session-factory"
+import { nameFromFirstMessage, nextForkName } from "./fork-chat-name"
 import { describesInReplyNow } from "./image-descriptions-extension"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
 import { createProviderCatalog } from "./model-catalog/catalog"
@@ -2461,16 +2463,27 @@ export class Controller {
 		images?: string[]
 		files?: string[]
 		restoreWorkspace?: boolean
-	}): Promise<void> {
+		/** Cline Cubed: the chat the edited message belongs to, the one its tab shows. */
+		sessionId?: string
+	}): Promise<string | undefined> {
 		const editedText = input.text.trim()
 		if (!editedText && (input.images?.length ?? 0) === 0 && (input.files?.length ?? 0) === 0) {
 			throw new Error("Edited message cannot be empty")
 		}
 
-		const activeSession = this.sessions.getActiveSession()
-		const currentTask = this.task
+		// Cline Cubed: a named chat is edited by its own id, never through the chat most recently
+		// started, which can be another chat (or the one an earlier edit in this tab regenerated).
+		const sourceTabSession = input.sessionId
+		const activeSession = sourceTabSession ? this.sessions.getLiveSession(sourceTabSession) : this.sessions.getActiveSession()
+		const currentTask = sourceTabSession
+			? (this.taskProxies.get(sourceTabSession) ?? (this.task?.taskId === sourceTabSession ? this.task : undefined))
+			: this.task
 		if (!currentTask) {
-			throw new Error("No active task to edit")
+			throw new Error(
+				sourceTabSession
+					? "This chat is not loaded in this window. Open it again from History, then edit."
+					: "No active task to edit",
+			)
 		}
 
 		const clineMessages = currentTask.messageStateHandler.getClineMessages()
@@ -2505,15 +2518,24 @@ export class Controller {
 			const firstUserMessage = sdkMessages.find(
 				(message) => message.role === "user" && !!extractSdkUserText(message) && !isSyntheticSdkUserMessage(message),
 			)
-			const historyTitle =
-				userOrdinal === 1
-					? editedText
-					: extractSdkUserText(firstUserMessage ?? {}) || clineMessages[0]?.text || editedText
+			// Cline Cubed: the stored first message is what the model was sent: the person's text in
+			// its wrapper, with the notices added for the model (the mode notice, the consent
+			// reminder). The forked chat's first prompt is what the person typed, as a chat shows it.
+			const firstPrompt =
+				formatDisplayUserInput(extractSdkUserText(firstUserMessage ?? {})) || clineMessages[0]?.text || editedText
+			const historyTitle = userOrdinal === 1 ? editedText : firstPrompt
 			const fallbackCwd = await this.getWorkspaceRoot()
-			const [sessionRecord, historyItem] = await Promise.all([
+			const [sessionRecord, historyItem, storedSourceItem, storedChats] = await Promise.all([
 				sessionHost.get(sourceSessionId).catch(() => undefined),
 				this.taskHistory.findHistoryItem(currentTask.taskId).catch(() => undefined),
+				this.taskHistory.findStoredHistoryItem(sourceSessionId).catch(() => undefined),
+				this.taskHistory.listHistory({ hydrate: false }).catch(() => []),
 			])
+			// Cline Cubed: the forked chat is named after the chat it came from, with "(forked N)".
+			const forkName = nextForkName(
+				storedSourceItem?.title?.trim() || nameFromFirstMessage(firstPrompt),
+				storedChats.map((chat) => metadataString(chat.metadata, "customTitle")),
+			)
 			const cwd =
 				sessionRecord?.cwd?.trim() ||
 				sessionRecord?.workspaceRoot?.trim() ||
@@ -2527,7 +2549,7 @@ export class Controller {
 			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle, sessionId: sourceSessionId })
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
 				this.emitClineAuthErrorWithTelemetry(editedText, sourceSessionId)
-				return
+				return undefined
 			}
 
 			const resolvedPrompt = await this.resolveContextMentions(editedText)
@@ -2586,17 +2608,35 @@ export class Controller {
 				(proxySessionId?: string) => this.cancelTask(proxySessionId ?? startResult.sessionId),
 			)
 			this.task = task
+			// Cline Cubed: the regenerated chat is registered like every other chat this window starts,
+			// and the tab that showed the edited chat now shows it. The edited chat keeps its own record
+			// and stays in History as it was.
+			this.taskProxies.set(startResult.sessionId, task)
+			this.chatOpenedListener?.(startResult.sessionId)
+			const editedInSurface = chatSurfaceForSession(sourceSessionId)
+			if (editedInSurface) {
+				bindChatSurfaceToSession(editedInSurface, startResult.sessionId)
+			}
 
 			const newHistoryItem = createHistoryItemFromSession(startResult.sessionId, historyTitle, config.modelId, cwd)
 			await this.taskHistory.updateTaskHistoryItem(newHistoryItem)
+			// Cline Cubed: the name is stored as the chat's own name, the way a rename is, so the
+			// tab, its header and the chats list all show it.
+			await this.taskHistory.setTaskTitle(startResult.sessionId, forkName)
+			this.activeTaskCustomTitle = forkName
+			notifyChatTitleChanged(startResult.sessionId)
 
 			const visibleMessages = clineMessages.slice(0, targetIndex)
 			if (visibleMessages.length > 0) {
 				task.messageStateHandler.addMessages(visibleMessages)
 			}
+			const editedAt = Date.now()
 			task.messageStateHandler.addMessages([
 				{
-					ts: Date.now(),
+					ts: editedAt,
+					// Cline Cubed: this message is added here, not through the message coordinator
+					// that stamps every other one, so it is given its time here.
+					createdAt: editedAt,
 					type: "say",
 					say: userOrdinal === 1 ? "task" : "user_feedback",
 					text: editedText,
@@ -2608,6 +2648,7 @@ export class Controller {
 			await this.postStateToWebview()
 
 			this.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, input.images, input.files)
+			return startResult.sessionId
 		} finally {
 			await tempHost?.dispose("editMessageAndRegenerate")
 		}
@@ -2756,6 +2797,57 @@ export class Controller {
 			return diffs
 		} finally {
 			await tempHost?.dispose("viewLatestCheckpointChanges")
+		}
+	}
+
+	/**
+	 * Whether "Fork Chat and Restore Files" can restore the workspace for the user message with the
+	 * given ts: the message started a run, and that run's checkpoint is in the chat's record. Cline
+	 * Cubed: answered for the chat named by `sessionId`, the one the message's tab shows, never
+	 * through the chat most recently started. A failed lookup answers false.
+	 */
+	async hasWorkspaceCheckpointForMessage(messageTs: number, sessionId?: string): Promise<boolean> {
+		const liveSession = sessionId ? this.sessions.getLiveSession(sessionId) : this.sessions.getActiveSession()
+		const currentTask = sessionId
+			? (this.taskProxies.get(sessionId) ?? (this.task?.taskId === sessionId ? this.task : undefined))
+			: this.task
+		if (!currentTask) {
+			return false
+		}
+		const clineMessages = currentTask.messageStateHandler.getClineMessages()
+		const targetIndex = clineMessages.findIndex((message) => message.ts === messageTs)
+		if (targetIndex === -1 || getCheckpointRunCountForMessage(clineMessages, targetIndex) === undefined) {
+			return false
+		}
+		const userOrdinal = clineMessages.slice(0, targetIndex + 1).filter(isVisibleCheckpointUserMessage).length
+		const chatId = liveSession?.sessionId ?? currentTask.taskId
+		let tempHost: VscodeSessionHost | undefined
+		try {
+			const sessionHost = liveSession?.sdkHost ?? (tempHost = await this.createRemoteConfigAwareSessionHost())
+			// The stored transcript is written after a turn is reported done, so the live conversation
+			// is read first, as the edit itself reads it.
+			const [sessionRecord, sdkMessages] = await Promise.all([
+				sessionHost.get(chatId),
+				(sessionHost.readLiveMessages?.(chatId) ?? sessionHost.readMessages(chatId)) as Promise<SdkUserMessage[]>,
+			])
+			const sdkIndex = findSdkUserMessageIndexByOrdinal(sdkMessages, userOrdinal)
+			if (sdkIndex === -1) {
+				return false
+			}
+			const runCount = getSdkCheckpointRunCountForMessageIndex(sdkMessages, sdkIndex)
+			return (
+				runCount !== undefined &&
+				findCheckpointForRun(readSessionCheckpointHistory(sessionRecord), runCount) !== undefined
+			)
+		} catch (error) {
+			Logger.debug(`[SdkController] Failed to look up the workspace checkpoint for message ${messageTs}: ${error}`)
+			return false
+		} finally {
+			try {
+				await tempHost?.dispose("workspaceCheckpointForMessage")
+			} catch (error) {
+				Logger.debug(`[SdkController] Failed to dispose the workspace checkpoint host: ${error}`)
+			}
 		}
 	}
 

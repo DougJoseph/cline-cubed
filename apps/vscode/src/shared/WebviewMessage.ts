@@ -22,6 +22,8 @@ export interface WebviewMessage {
 		// but says nothing when a sidebar view does, so the webview reports it itself — that is what
 		// lets a click count as "I am working here" on every surface, not only tabs.
 		| "surfaceFocused"
+		// Cline Cubed: the person left this chat
+		| "surfaceBlurred"
 	grpc_request?: GrpcRequest
 	grpc_request_cancel?: GrpcCancel
 	/** Cline Cubed: session carried by "bindSurfaceSession" (null = a new chat, no session yet). */

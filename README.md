@@ -62,6 +62,8 @@ receives raw image bytes.
   own conversation.
 - **Every message stamped with its time** — quiet in the chat, full precision on hover
   and in every copy-and-paste.
+- **Edit a message and fork the chat** — change a message you already sent and **Fork Chat** starts
+  a new chat from it, in the same tab; the original stays in History, unchanged.
 - **Prompt history in the chat box** — `↑` and `↓` walk back through what you typed,
   per chat.
 - **Slash commands, listed** — `/new` starts a new chat, `/delete` deletes the one you are in, and
@@ -271,8 +273,17 @@ The label stays quiet: **5:23 PM**, floated to the right of the message's first 
 wraps around it. Hover it and it expands, after a short pause and with a soft animation, into the
 full stamp — **Aug 30, 2026, 5:23:12.179 PM**. Copy a message and that full stamp comes with it,
 along with an invisible `User:` / `AI:` marker, so a conversation pasted anywhere reads correctly
-without you labelling it by hand. Reopen an old chat and its messages carry their TRUE original
+without you labelling it by hand. Copy gives text, with a short mention, such as `[Image 1]`, where each image was. To keep the formatting and pictures, use **Copy Formatted with Images**: press Control+Cmd+C (Ctrl+Alt+Shift+F on Windows and Linux), or right-click the selection. Reopen an old chat and its messages carry their TRUE original
 times, not the moment you reopened them.
+
+## Edit a message and fork the chat
+
+Click the pencil on a message you already sent, change its text, and press **Fork Chat**. A new chat
+starts from that message with your new text, in the same tab, and your files stay as they are.
+**Fork Chat and Restore Files** first puts your files back to how they were when that message was
+sent; it needs Checkpoints to have been on when the message was sent. The original chat stays in
+History, unchanged. The new chat takes its name with "(forked 1)" after it, then "(forked 2)" for
+the next.
 
 ## Your prompts, one arrow away
 

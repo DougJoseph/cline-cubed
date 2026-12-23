@@ -1,13 +1,15 @@
 import { splitImageBridgeBlock } from "@shared/bridge/constants"
+import { CheckpointExistsForMessageRequest } from "@shared/proto/cline/checkpoints"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { EditMessageAndRegenerateRequest } from "@shared/proto/cline/task"
 import type React from "react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { CHAT_ROW_EXPANDED_BG_COLOR } from "@/components/common/CodeBlock"
 import Thumbnails from "@/components/common/Thumbnails"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { StateServiceClient, TaskServiceClient } from "@/services/grpc-client"
+import { CheckpointsServiceClient, StateServiceClient, TaskServiceClient } from "@/services/grpc-client"
 import { DeviceIcon, deviceBrowser, deviceShortName } from "./remoteControlParts"
 import { highlightText } from "./task-header/Highlights"
 
@@ -155,6 +157,25 @@ function formatBridgeTime(ts: number): string {
 	return new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 }
 
+/**
+ * What "Fork Chat and Restore Files" can do for the message being edited. The checkpoint is looked
+ * up when the message is opened for editing, so the button is pending until the answer arrives.
+ */
+type WorkspaceRestoreAvailability =
+	| { state: "pending" }
+	| { state: "available" }
+	| { state: "unavailable"; reason: "checkpoints_disabled" | "checkpoint_unavailable" }
+
+const WORKSPACE_RESTORE_TOOLTIPS: Record<WorkspaceRestoreAvailability["state"], string> = {
+	pending: "Checking for a workspace checkpoint…",
+	available: "Put your files back to this message's checkpoint, then start a new chat from here with your edited message",
+	unavailable: "No workspace checkpoint was created for this message.",
+}
+
+/** Shown when the greyed-out button is clicked for a message that has no checkpoint, with Checkpoints on. */
+const NO_CHECKPOINT_FOR_MESSAGE =
+	"No checkpoint was saved for this message, so its files cannot be put back. Messages sent while Checkpoints is on can be."
+
 const UserMessage: React.FC<UserMessageProps> = ({
 	text,
 	images,
@@ -176,7 +197,57 @@ const UserMessage: React.FC<UserMessageProps> = ({
 	// Cline Cubed: bridged-description copy feedback (resets after 1.5s).
 	const [bridgeCopied, setBridgeCopied] = useState(false)
 	// Cline Cubed: image-bridge debug toggle + the retained interception runs from webview state.
-	const { debugLoggingEnabled, imageBridgeDebug, currentTaskItem } = useExtensionState()
+	const {
+		debugLoggingEnabled,
+		imageBridgeDebug,
+		currentTaskItem,
+		getSurfaceBoundTaskId,
+		setSurfaceBoundTaskId,
+		enableCheckpointsSetting,
+		navigateToSettings,
+	} = useExtensionState()
+	// Whether this message's workspace checkpoint exists: undefined while it is being looked up.
+	const [hasWorkspaceCheckpoint, setHasWorkspaceCheckpoint] = useState<boolean | undefined>()
+	const [workspaceRestorePopoverOpen, setWorkspaceRestorePopoverOpen] = useState(false)
+	const workspaceRestore: WorkspaceRestoreAvailability | undefined = !canRestoreWorkspace
+		? undefined
+		: hasWorkspaceCheckpoint === undefined
+			? { state: "pending" }
+			: hasWorkspaceCheckpoint
+				? { state: "available" }
+				: {
+						state: "unavailable",
+						reason: enableCheckpointsSetting === false ? "checkpoints_disabled" : "checkpoint_unavailable",
+					}
+
+	// The checkpoint is looked up when the message is opened for editing, in the chat this tab
+	// shows, so the answer covers the checkpoint written for the latest turn. A failed lookup is
+	// reported as no checkpoint.
+	useEffect(() => {
+		setHasWorkspaceCheckpoint(undefined)
+		if (!isEditing || !canRestoreWorkspace || messageTs === undefined) {
+			return
+		}
+		let cancelled = false
+		CheckpointsServiceClient.checkpointExistsForMessage(
+			CheckpointExistsForMessageRequest.create({ messageTs, sessionId: getSurfaceBoundTaskId() ?? "" }),
+		)
+			.then(
+				(result) => result.value,
+				(error) => {
+					console.error("Failed to look up the workspace checkpoint for this message:", error)
+					return false
+				},
+			)
+			.then((exists) => {
+				if (!cancelled) {
+					setHasWorkspaceCheckpoint(exists)
+				}
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [isEditing, canRestoreWorkspace, messageTs, getSurfaceBoundTaskId])
 	/**
 	 * Cline Cubed: this message's OWN bridge calls, or null when none can be shown for it.
 	 *
@@ -241,22 +312,46 @@ const UserMessage: React.FC<UserMessageProps> = ({
 		cancelEditing()
 	}
 
+	// Pending and unavailable keep the button focusable, so its tooltip or its popover can still be
+	// opened from the keyboard.
+	const restoreButton = workspaceRestore ? (
+		<button
+			aria-busy={workspaceRestore.state === "pending" || undefined}
+			aria-disabled={workspaceRestore.state !== "available" || undefined}
+			className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-badge-foreground cursor-pointer disabled:opacity-60 aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-busy:cursor-progress text-xs"
+			disabled={!!savingMode}
+			onClick={() => handleSave(true)}
+			type="button">
+			{workspaceRestore.state === "pending" && (
+				<i aria-hidden="true" className="codicon codicon-loading codicon-modifier-spin text-xs" />
+			)}
+			{savingMode === "workspace" ? "Restoring..." : "Fork Chat and Restore Files"}
+		</button>
+	) : null
+
 	const handleSave = async (restoreWorkspace: boolean) => {
-		if (!messageTs || savingMode) {
+		if (!messageTs || savingMode || (restoreWorkspace && workspaceRestore?.state !== "available")) {
 			return
 		}
 		setSavingMode(restoreWorkspace ? "workspace" : "chat")
 		setErrorMessage(undefined)
 		try {
-			await TaskServiceClient.editMessageAndRegenerate(
+			const started = await TaskServiceClient.editMessageAndRegenerate(
 				EditMessageAndRegenerateRequest.create({
 					messageTs,
 					text: editedText,
 					images: editedImages,
 					files: editedFiles,
 					restoreWorkspace,
+					// Cline Cubed: the chat this tab shows, so the edit acts on it and not on another chat.
+					sessionId: getSurfaceBoundTaskId() ?? "",
 				}),
 			)
+			// Cline Cubed: the edit started a new chat; this tab shows it from now on, and what is typed
+			// here next goes to it.
+			if (started?.value) {
+				setSurfaceBoundTaskId(started.value)
+			}
 			setIsEditing(false)
 			setSavingMode(undefined)
 		} catch (error) {
@@ -289,13 +384,13 @@ const UserMessage: React.FC<UserMessageProps> = ({
 				wordWrap: "break-word",
 			}}
 			tabIndex={messageTs && !isEditing ? 0 : undefined}
-			title={messageTs && !isEditing ? "Edit and regenerate from here" : undefined}>
+			title={messageTs && !isEditing ? "Edit and fork from here" : undefined}>
 			{messageTs && !isEditing && (
 				<Tooltip>
-					<TooltipContent side="left">Edit and regenerate from here</TooltipContent>
+					<TooltipContent side="left">Edit and fork from here</TooltipContent>
 					<TooltipTrigger asChild>
 						<button
-							aria-label="Edit and regenerate from this message"
+							aria-label="Edit and fork from this message"
 							className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-80 hover:opacity-100 bg-transparent border-0 text-badge-foreground cursor-pointer p-1"
 							onClick={(event) => {
 								event.stopPropagation()
@@ -335,7 +430,9 @@ const UserMessage: React.FC<UserMessageProps> = ({
 						</button>
 						<div className="flex items-center gap-1.5">
 							<Tooltip>
-								<TooltipContent side="top">Rewind conversation, keep current code edits</TooltipContent>
+								<TooltipContent side="top">
+									Start a new chat from here with your edited message; your files stay as they are
+								</TooltipContent>
 								<TooltipTrigger asChild>
 									<span className="inline-flex shrink-0">
 										<button
@@ -343,34 +440,52 @@ const UserMessage: React.FC<UserMessageProps> = ({
 											disabled={!!savingMode}
 											onClick={() => handleSave(false)}
 											type="button">
-											{savingMode === "chat" ? "Running..." : "Reset Chat"}
+											{savingMode === "chat" ? "Running..." : "Fork Chat"}
 										</button>
 									</span>
 								</TooltipTrigger>
 							</Tooltip>
-							{canRestoreWorkspace && (
-								<Tooltip>
-									<TooltipContent side="top">Rewind conversation, reset code edits</TooltipContent>
-									<TooltipTrigger asChild>
-										<span className="inline-flex shrink-0">
-											<button
-												className="whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-badge-foreground cursor-pointer disabled:opacity-60 text-xs"
-												disabled={!!savingMode}
-												onClick={() => handleSave(true)}
-												type="button">
-												{savingMode === "workspace" ? "Restoring..." : "Reset Code"}
-											</button>
-										</span>
-									</TooltipTrigger>
-								</Tooltip>
-							)}
+							{workspaceRestore &&
+								(workspaceRestore.state === "unavailable" ? (
+									<Popover onOpenChange={setWorkspaceRestorePopoverOpen} open={workspaceRestorePopoverOpen}>
+										<PopoverContent className="max-w-xs w-auto text-xs" side="top">
+											{workspaceRestore.reason === "checkpoints_disabled" ? (
+												<>
+													No checkpoint is available for this message. Enable Checkpoints in{" "}
+													<button
+														className="cursor-pointer border-0 bg-transparent p-0 text-[inherit] text-[var(--vscode-textLink-foreground)] underline hover:text-[var(--vscode-textLink-activeForeground)]"
+														onClick={() => {
+															setWorkspaceRestorePopoverOpen(false)
+															navigateToSettings("checkpoints")
+														}}
+														type="button">
+														Settings
+													</button>{" "}
+													to create checkpoints for future messages.
+												</>
+											) : (
+												NO_CHECKPOINT_FOR_MESSAGE
+											)}
+										</PopoverContent>
+										<PopoverTrigger asChild>{restoreButton}</PopoverTrigger>
+									</Popover>
+								) : (
+									<Tooltip>
+										<TooltipContent className="max-w-xs" side="top">
+											{WORKSPACE_RESTORE_TOOLTIPS[workspaceRestore.state]}
+										</TooltipContent>
+										<TooltipTrigger asChild>
+											<span className="inline-flex shrink-0">{restoreButton}</span>
+										</TooltipTrigger>
+									</Tooltip>
+								))}
 						</div>
 					</div>
 				</div>
 			) : (
 				<>
 					<MessageTimeLabel createdAt={createdAt} sentFrom={sentFrom} speaker="User" />
-					<span className="ph-no-capture text-sm" style={{ display: "block" }}>
+					<span className="ph-no-capture text-sm" data-keep-lines style={{ display: "block" }}>
 						{highlightedText}
 					</span>
 					{bridgeText && (

@@ -336,6 +336,8 @@ const USER_SETTINGS_FIELDS = {
 	// Cline Cubed: how a command row shows: the model's line only (the command and output one click
 	// away), the line with the command and the first line of output, or everything.
 	commandRows: { default: "folded" as "folded" | "preview" | "full" },
+	// Cline Cubed: the person chose "Don't show this again" on the popup shown after posts are copied as text.
+	copiedAsTextToastHidden: { default: false as boolean },
 
 	// OpenTelemetry configuration
 	openTelemetryEnabled: { default: true as boolean },

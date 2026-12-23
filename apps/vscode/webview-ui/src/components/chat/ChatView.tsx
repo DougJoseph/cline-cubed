@@ -3,8 +3,8 @@ import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { chatDisplayTitle } from "@shared/HistoryItem"
-import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { BooleanRequest } from "@shared/proto/cline/common"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useMount } from "react-use"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
@@ -17,7 +17,8 @@ import {
 	ActionButtons,
 	CHAT_CONSTANTS,
 	ChatLayout,
-	convertHtmlToMarkdown,
+	CopiedAsTextToast,
+	copiedSelectionToMarkdown,
 	filterVisibleMessages,
 	groupLowStakesTools,
 	groupMessages,
@@ -150,8 +151,17 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 		}, 0)
 	}, [checkpointRestoreInput, setInputValue, setSelectedImages, setSelectedFiles, textAreaRef])
 
+	// Cline Cubed: set while Copy Formatted with Images runs, so that one copy is left to VS Code, which
+	// puts the formatting and the pictures on the clipboard.
+	const copyingFormatted = useRef(false)
+	// Counts the copies made as text; each one shows the toast afresh.
+	const [textCopies, setTextCopies] = useState(0)
+
 	useEffect(() => {
-		const handleCopy = async (e: ClipboardEvent) => {
+		const handleCopy = (e: ClipboardEvent) => {
+			if (copyingFormatted.current || !e.clipboardData) {
+				return
+			}
 			const targetElement = e.target as HTMLElement | null
 			// If the copy event originated from an input or textarea,
 			// let the default browser behavior handle it.
@@ -164,10 +174,11 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 
 			if (window.getSelection) {
 				const selection = window.getSelection()
-				if (selection && selection.rangeCount > 0) {
+				if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
 					const range = selection.getRangeAt(0)
+					const copied = range.cloneContents()
 					const commonAncestor = range.commonAncestorContainer
-					let textToCopy: string | null = null
+					let textToCopy: string
 
 					// Check if the selection is inside an element where plain text copy is preferred
 					let currentElement =
@@ -175,7 +186,10 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 							? (commonAncestor as HTMLElement)
 							: commonAncestor.parentElement
 					let preferPlainTextCopy = false
-					while (currentElement) {
+					// Cline Cubed: a post copied with its time label is always converted, so one post copied
+					// alone has the same empty line below its label as several posts copied together.
+					const holdsTimeLabel = copied.querySelector(".msg-time-label") !== null
+					while (currentElement && !holdsTimeLabel) {
 						if (currentElement.tagName === "PRE" && currentElement.querySelector("code")) {
 							preferPlainTextCopy = true
 							break
@@ -209,24 +223,20 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 						// For code blocks or elements with pre-formatted white-space, get plain text.
 						textToCopy = selection.toString()
 					} else {
-						// For other content, use the existing HTML-to-Markdown conversion
-						const clonedSelection = range.cloneContents()
-						const div = document.createElement("div")
-						div.appendChild(clonedSelection)
-						const selectedHtml = div.innerHTML
-						textToCopy = await convertHtmlToMarkdown(selectedHtml)
-					}
-
-					if (textToCopy !== null) {
+						// For other content, convert the HTML to Markdown, with images as text mentions
 						try {
-							FileServiceClient.copyToClipboard(StringRequest.create({ value: textToCopy })).catch((err) => {
-								console.error("Error copying to clipboard:", err)
-							})
-							e.preventDefault()
+							textToCopy = copiedSelectionToMarkdown(copied)
 						} catch (error) {
-							console.error("Error copying to clipboard:", error)
+							console.error("Error converting the copied posts to Markdown:", error)
+							textToCopy = selection.toString()
 						}
 					}
+
+					// Written while the copy event is open, in place of VS Code's own copy. Its HTML form
+					// carries every picture as base64, and a write made after the event can lose to it.
+					e.clipboardData.setData("text/plain", textToCopy)
+					e.preventDefault()
+					setTextCopies((copies) => copies + 1)
 				}
 			}
 		}
@@ -235,6 +245,25 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 		return () => {
 			document.removeEventListener("copy", handleCopy)
 		}
+	}, [])
+
+	// Cline Cubed: Copy Formatted with Images, from its hotkey or the right-click menu.
+	useEffect(() => {
+		return UiServiceClient.subscribeToCopyFormatted(
+			{},
+			{
+				onResponse: () => {
+					copyingFormatted.current = true
+					try {
+						document.execCommand("copy")
+					} finally {
+						copyingFormatted.current = false
+					}
+				},
+				onError: (error) => console.error("Error in copyFormatted subscription:", error),
+				onComplete: () => {},
+			},
+		)
 	}, [])
 	// Button state is now managed by useButtonState hook
 
@@ -416,8 +445,9 @@ const ChatView = ({ isHidden, showHistoryView }: ChatViewProps) => {
 
 	return (
 		<ChatLayout isHidden={isHidden}>
-			<div className="flex flex-col flex-1 overflow-hidden">
+			<div className="relative flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar />}
+				<CopiedAsTextToast copies={textCopies} />
 				{task ? (
 					<TaskSection
 						apiMetrics={apiMetrics}
